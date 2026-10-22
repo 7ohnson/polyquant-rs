@@ -622,14 +622,11 @@ fn real_frames_20261022() {
     );
     assert!(raw.iter().all(|r| r["sent_ts_ms"].as_i64().is_some()));
     let h = c.health(1792642201.0);
-    assert_eq!(h.lat_ms_n, texts.len());
-    let d0 = raw
-        .iter()
-        .find(|r| r["msg"]["type"] == "orderbook_delta")
-        .unwrap();
-    let want = d0["recv_wall_ns"].as_i64().unwrap() as f64 / 1e6 - 1792641600004.0;
+    assert_eq!(h.lat_ms_n, texts.len() - 3);
+    let t0 = raw.iter().find(|r| r["channel"] == "trade").unwrap();
+    let want = t0["recv_wall_ns"].as_i64().unwrap() as f64 / 1e6 - 1792642200048.0;
     assert!(
-        h.lat_ms_p50.is_some() && (want - 6.107468).abs() < 1e-3,
+        (want - 11.951354).abs() < 1e-3 && h.lat_ms_p90.unwrap() >= want,
         "{want}"
     );
     assert!(h.lat_src_ms_n >= 3);

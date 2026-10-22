@@ -148,7 +148,7 @@ pub fn pctl(xs: &VecDeque<f64>, q: f64) -> Option<f64> {
 }
 
 const LAT_CAP: usize = 20000;
-const SENT_CAP: usize = 120_000;
+const SENT_CAP: usize = LAT_CAP;
 
 fn push_cap<T>(d: &mut VecDeque<T>, v: T, cap: usize) {
     if d.len() >= cap {
@@ -527,8 +527,10 @@ impl Collector {
             }
         }
         let sent = h.sending_ts_ms;
-        if let Some(s) = sent {
-            push_cap(&mut self.lat_ms, wns as f64 / 1e6 - s as f64, SENT_CAP);
+        if self.n_delta & 15 == 0 {
+            if let Some(s) = sent {
+                push_cap(&mut self.lat_ms, wns as f64 / 1e6 - s as f64, SENT_CAP);
+            }
         }
         let (sid, seq) = (h.sid, h.seq);
         let last = self.ob_seq.get(&sid).copied().flatten();

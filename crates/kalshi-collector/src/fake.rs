@@ -314,7 +314,7 @@ async fn ws_conn(s: TcpStream, cfg: Arc<FakeCfg>, stats: Arc<FakeStats>) -> anyh
                             out.push(format!(
                                 r#"{{"type":"orderbook_delta","sid":{sid},"seq":{seq},"msg":{{"market_ticker":"{t}","market_id":"00000000-0000-0000-0000-000000000000","price_dollars":"{pd:.4}","delta_fp":"{df:.2}","side":"{sd}","ts":"{ts}","ts_ms":{tm}}},"sending_ts_ms":{sm}}}"#,
                                 pd = p as f64 / 1e4, df = d as f64 / 100.0,
-                                sd = if yes { "yes" } else { "no" }, ts = iso_ms(now), tm = (now * 1000.0) as i64, sm = now_ms() + 4));
+                                sd = if yes { "yes" } else { "no" }, ts = iso_ms(now), tm = (now * 1000.0) as i64, sm = now_ms()));
                             if cfg.drop_after == Some(n) && !stats.drop_done.swap(true, Ordering::Relaxed) {
                                 for f in out.drain(..) { let _ = ws.feed(Message::Text(f.into())).await; }
                                 let _ = ws.flush().await;
@@ -334,7 +334,7 @@ async fn ws_conn(s: TcpStream, cfg: Arc<FakeCfg>, stats: Arc<FakeStats>) -> anyh
                         out.push(json!({"type": "trade", "sid": sid, "seq": *sq, "msg": {"trade_id": format!("{:x}", rng.next()), "market_ticker": t,
                             "yes_price_dollars": "0.5500", "no_price_dollars": "0.4500", "count_fp": "10.00",
                             "taker_side": side, "taker_outcome_side": side, "taker_book_side": "bid", "is_block_trade": false,
-                            "ts": now.floor() as i64, "ts_ms": (now * 1000.0) as i64}, "sending_ts_ms": now_ms() + 6}).to_string());
+                            "ts": now.floor() as i64, "ts_ms": (now * 1000.0) as i64}, "sending_ts_ms": now_ms()}).to_string());
                     }
                 }
                 if cfg.index && n_tick % 20 == 0 {
@@ -360,7 +360,7 @@ async fn ws_conn(s: TcpStream, cfg: Arc<FakeCfg>, stats: Arc<FakeStats>) -> anyh
                             } else {
                                 json!({"index_id": id, "value_usd": format!("{v:.8}"), "source_ts_ms": src, "received_at": now_ms(), "data": data})
                             };
-                            out.push(json!({"type": ch, "sid": sid, "seq": *sq, "msg": msg, "sending_ts_ms": now_ms() + 8}).to_string());
+                            out.push(json!({"type": ch, "sid": sid, "seq": *sq, "msg": msg, "sending_ts_ms": now_ms()}).to_string());
                         }
                     }
                 }
