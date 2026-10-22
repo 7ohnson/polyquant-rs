@@ -52,6 +52,17 @@ pub fn check_mode(p: &Path) -> Result<()> {
         .permissions()
         .mode()
         & 0o7777;
+    let real = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    if real.starts_with(CREDENTIAL_DIR) {
+        if mode & 0o007 != 0 {
+            bail!(
+                "[拒绝] {} 权限为 0o{:o}(凭据目录要求 other 位为 0)",
+                p.display(),
+                mode
+            );
+        }
+        return Ok(());
+    }
     if mode & 0o077 != 0 {
         bail!(
             "[拒绝] {} 权限为 0o{:o},请 chmod 600 {}",
@@ -62,6 +73,8 @@ pub fn check_mode(p: &Path) -> Result<()> {
     }
     Ok(())
 }
+
+pub const CREDENTIAL_DIR: &str = "/run/credentials/";
 
 pub fn parse_env_text(text: &str) -> HashMap<String, String> {
     let mut cfg = HashMap::new();
