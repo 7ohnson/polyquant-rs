@@ -1,0 +1,123 @@
+use crate::sign::Signer;
+use crate::API;
+use anyhow::{bail, Context, Result};
+use serde_json::Value;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::Mutex;
+use tokio::time::Instant;
+
+#[derive(Clone)]
+pub struct Rest {
+    http: reqwest::Client,
+    base: String,
+    auth: Option<(String, Arc<Signer>)>,
+    min_interval: Duration,
+    last: Arc<Mutex<Option<Instant>>>,
+}
+
+impl Rest {
+    pub fn new(base: &str, auth: Option<(String, Arc<Signer>)>) -> Result<Self> {
+        let mut b = reqwest::Client::builder();
+        if base.contains("://127.0.0.1") || base.contains("://localhost") {
+            b = b.no_proxy();
+        }
+        let http = b
+            .timeout(Duration::from_secs(10))
+            .connect_timeout(Duration::from_secs(5))
+            .pool_idle_timeout(Duration::from_secs(90))
+            .tcp_keepalive(Duration::from_secs(30))
+            .tcp_nodelay(true)
+            .user_agent("polyquant-kalshi-rs/0.1")
+            .build()?;
+        Ok(Rest {
+            http,
+            base: base.trim_end_matches('/').to_string(),
+            auth,
+            min_interval: Duration::from_millis(250),
+            last: Arc::new(Mutex::new(None)),
+        })
+    }
+
+    pub fn with_min_interval(mut self, d: Duration) -> Self {
+        self.min_interval = d;
+        self
+    }
+
+    async fn pace(&self) {
+        let mut last = self.last.lock().await;
+        if let Some(t) = *last {
+            let at = t + self.min_interval;
+            if at > Instant::now() {
+                tokio::time::sleep_until(at).await;
+            }
+        }
+        *last = Some(Instant::now());
+    }
+
+    pub async fn get(&self, path: &str, query: &[(&str, &str)], signed: bool) -> Result<Value> {
+        self.pace().await;
+        let full = format!("{API}{path}");
+        let mut req = self.http.get(format!("{}{}", self.base, full)).query(query);
+        if signed {
+            let Some((kid, signer)) = &self.auth else {
+                bail!("该接口需要鉴权,但未配置 key");
+            };
+            for (k, v) in signer.auth_headers(kid, "GET", &full) {
+                req = req.header(k, v);
+            }
+        }
+        let r = req.send().await.with_context(|| format!("GET {path}"))?;
+        let st = r.status();
+        if st.as_u16() == 429 {
+            bail!("REST 429 限速");
+        }
+        if !st.is_success() {
+            let body = r.text().await.unwrap_or_default();
+            let hint = if st.as_u16() == 401 {
+                "(签名/key id/环境不匹配或时钟偏差)"
+            } else {
+                ""
+            };
+            bail!(
+                "GET {path} HTTP {}{hint}: {}",
+                st.as_u16(),
+                body.chars().take(160).collect::<String>()
+            );
+        }
+        Ok(r.json().await?)
+    }
+
+    fn markets_of(v: Value) -> Vec<Value> {
+        match v.get("markets") {
+            Some(Value::Array(a)) => a.clone(),
+            _ => Vec::new(),
+        }
+    }
+
+    pub async fn open_markets(&self, series: &str) -> Result<Vec<Value>> {
+        let q = [
+            ("series_ticker", series),
+            ("status", "open"),
+            ("limit", "20"),
+        ];
+        Ok(Self::markets_of(self.get("/markets", &q, false).await?))
+    }
+
+    pub async fn settled_markets(&self, series: &str) -> Result<Vec<Value>> {
+        let q = [
+            ("series_ticker", series),
+            ("status", "settled"),
+            ("limit", "20"),
+        ];
+        Ok(Self::markets_of(self.get("/markets", &q, false).await?))
+    }
+
+    pub async fn exchange_status(&self) -> Result<Value> {
+        self.get("/exchange/status", &[], false).await
+    }
+
+    pub async fn balance(&self) -> Result<Value> {
+        self.get("/portfolio/balance", &[], true).await
+    }
+}

@@ -1,0 +1,16 @@
+[package]
+name = "kalshi-runner"
+description = "交易进程(--mode shadow|live)。第二阶段实现;当前只校验配置后退出"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "kalshi-runner"
+path = "src/main.rs"
+
+[dependencies]
+kalshi-strategy = { path = "../kalshi-strategy" }
+anyhow.workspace = true
+clap.workspace = true

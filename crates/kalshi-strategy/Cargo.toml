@@ -1,0 +1,12 @@
+[package]
+name = "kalshi-strategy"
+description = "midband 首笔/第二笔/止损、C1 盘口翻向、市场上限、日止损、连亏停(第二阶段);参数来自 JSON config"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true

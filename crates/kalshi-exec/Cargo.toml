@@ -1,0 +1,10 @@
+[package]
+name = "kalshi-exec"
+description = "IOC 下单、回报、重试时间预算、撤单(第二阶段)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+kalshi-core = { path = "../kalshi-core" }
