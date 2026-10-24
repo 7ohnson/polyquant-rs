@@ -56,6 +56,18 @@ impl Rest {
     }
 
     pub async fn get(&self, path: &str, query: &[(&str, &str)], signed: bool) -> Result<Value> {
+        self.get_opt(path, query, signed, false)
+            .await?
+            .context("unexpected 404")
+    }
+
+    pub async fn get_opt(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+        signed: bool,
+        missing_ok: bool,
+    ) -> Result<Option<Value>> {
         self.pace().await;
         let full = format!("{API}{path}");
         let mut req = self.http.get(format!("{}{}", self.base, full)).query(query);
@@ -72,6 +84,9 @@ impl Rest {
         if st.as_u16() == 429 {
             bail!("REST 429 限速");
         }
+        if missing_ok && st.as_u16() == 404 {
+            return Ok(None);
+        }
         if !st.is_success() {
             let body = r.text().await.unwrap_or_default();
             let hint = if st.as_u16() == 401 {
@@ -85,7 +100,7 @@ impl Rest {
                 body.chars().take(160).collect::<String>()
             );
         }
-        Ok(r.json().await?)
+        Ok(Some(r.json().await?))
     }
 
     fn markets_of(v: Value) -> Vec<Value> {
@@ -93,6 +108,29 @@ impl Rest {
             Some(Value::Array(a)) => a.clone(),
             _ => Vec::new(),
         }
+    }
+
+    pub async fn market(&self, ticker: &str) -> Result<Option<Value>> {
+        Ok(self
+            .get_opt(&format!("/markets/{ticker}"), &[], false, true)
+            .await?
+            .and_then(|v| v.get("market").cloned()))
+    }
+
+    pub async fn window_markets(
+        &self,
+        series: &str,
+        min_close_ts: i64,
+        max_close_ts: i64,
+    ) -> Result<Vec<Value>> {
+        let (lo, hi) = (min_close_ts.to_string(), max_close_ts.to_string());
+        let q = [
+            ("series_ticker", series),
+            ("min_close_ts", lo.as_str()),
+            ("max_close_ts", hi.as_str()),
+            ("limit", "20"),
+        ];
+        Ok(Self::markets_of(self.get("/markets", &q, false).await?))
     }
 
     pub async fn open_markets(&self, series: &str) -> Result<Vec<Value>> {

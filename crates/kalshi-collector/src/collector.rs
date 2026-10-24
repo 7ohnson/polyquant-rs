@@ -158,7 +158,15 @@ pub struct Health {
     pub cpu_pct: Option<f64>,
     pub rss_mb: f64,
     pub errors: Vec<String>,
+    pub exchange_active: Option<bool>,
+    pub discovery_stalled: bool,
+    pub discovery_empty_s: Option<f64>,
+    pub discovery_events: u64,
+    pub discovery_paths: BTreeMap<String, u64>,
 }
+
+pub const DISCOVERY_STALL_S: f64 = 120.0;
+pub const DISCOVERY_EVENT_GAP_S: f64 = 300.0;
 
 pub fn pctl(xs: &VecDeque<f64>, q: f64) -> Option<f64> {
     if xs.is_empty() {
@@ -225,6 +233,12 @@ pub struct Collector {
     pub last_msg_mono: Option<f64>,
     cpu_prev: Option<(f64, f64)>,
     pub thr: Throttle,
+    pub exchange_active: Option<bool>,
+    pub discovery_paths: BTreeMap<String, u64>,
+    pub discovery_empty_since: Option<f64>,
+    pub discovery_stalled: bool,
+    pub discovery_event_at: f64,
+    pub discovery_events: u64,
 }
 
 impl Collector {
@@ -294,6 +308,12 @@ impl Collector {
             last_msg_mono: None,
             cpu_prev: None,
             thr: Throttle::new(60.0),
+            exchange_active: None,
+            discovery_paths: BTreeMap::new(),
+            discovery_empty_since: None,
+            discovery_stalled: false,
+            discovery_event_at: -1e18,
+            discovery_events: 0,
         }
     }
 
@@ -504,6 +524,30 @@ impl Collector {
     pub fn update_markets(&mut self, rows: Vec<Market>, now: f64) {
         self.subs.update_from_rest(rows, now);
         self.sync_subscriptions(now);
+        self.check_discovery(now);
+    }
+
+    pub fn check_discovery(&mut self, now: f64) -> bool {
+        if self.exchange_active == Some(true) && self.subs.subscribed.is_empty() {
+            let since = *self.discovery_empty_since.get_or_insert(now);
+            if now - since > DISCOVERY_STALL_S {
+                self.discovery_stalled = true;
+                if now - self.discovery_event_at >= DISCOVERY_EVENT_GAP_S {
+                    self.discovery_event_at = now;
+                    self.discovery_events += 1;
+                    tracing::warn!(
+                        "discovery_stalled:交易所开市但订阅为空 {:.0} s(series={:?},paths={:?})",
+                        now - since,
+                        self.o.series,
+                        self.discovery_paths
+                    );
+                }
+            }
+        } else {
+            self.discovery_empty_since = None;
+            self.discovery_stalled = false;
+        }
+        self.discovery_stalled
     }
 
     // ---------------- message handling
@@ -995,6 +1039,11 @@ impl Collector {
             cpu_pct,
             rss_mb: sysinfo::rss_mb(),
             errors: self.ws_errors.iter().cloned().collect(),
+            exchange_active: self.exchange_active,
+            discovery_stalled: self.check_discovery(now),
+            discovery_empty_s: self.discovery_empty_since.map(|t| py_round_n(now - t, 1)),
+            discovery_events: self.discovery_events,
+            discovery_paths: self.discovery_paths.clone(),
         };
         self.lat_ms.clear();
         self.lat_src_ms.clear();

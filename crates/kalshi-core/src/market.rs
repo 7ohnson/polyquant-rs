@@ -1,4 +1,5 @@
-use crate::parse::{num, parse_iso};
+use crate::parse::{num, parse_iso, utc};
+use chrono::{Datelike, NaiveDate, Timelike};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -21,6 +22,52 @@ pub fn market_from_rest(row: &Value, coin: &str) -> Option<Market> {
         open_ts: parse_iso(row.get("open_time")).unwrap_or(close_ts - 900.0),
         close_ts,
     })
+}
+
+const MONTHS: [&str; 12] = [
+    "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
+];
+pub const DISCOVER_STATUSES: [&str; 3] = ["active", "open", "initialized"];
+
+fn nth_sunday_utc(year: i32, month: u32, n: u32, hour: u32) -> i64 {
+    let d = NaiveDate::from_ymd_opt(year, month, 1).expect("valid date");
+    let first = (7 - d.weekday().num_days_from_sunday()) % 7;
+    let day = d + chrono::Duration::days((first + 7 * (n - 1)) as i64);
+    day.and_hms_opt(hour, 0, 0)
+        .expect("valid time")
+        .and_utc()
+        .timestamp()
+}
+
+pub fn eastern_offset_s(ts: i64) -> i64 {
+    let y = utc(ts as f64).year();
+    let (start, end) = (nth_sunday_utc(y, 3, 2, 7), nth_sunday_utc(y, 11, 1, 6));
+    if start <= ts && ts < end {
+        -4 * 3600
+    } else {
+        -5 * 3600
+    }
+}
+
+pub fn market_ticker(series: &str, close_ts: f64) -> String {
+    let c = close_ts as i64;
+    let t = utc((c + eastern_offset_s(c)) as f64);
+    format!(
+        "{series}-{:02}{}{:02}{:02}{:02}-{:02}",
+        t.year() % 100,
+        MONTHS[t.month0() as usize],
+        t.day(),
+        t.hour(),
+        t.minute(),
+        t.minute()
+    )
+}
+
+pub fn discoverable(row: &Value) -> bool {
+    match row.get("status").and_then(Value::as_str) {
+        None => row.get("status").is_none_or(Value::is_null),
+        Some(s) => DISCOVER_STATUSES.contains(&s.to_ascii_lowercase().as_str()),
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -102,6 +149,57 @@ mod tests {
         let mut s2 = SubscriptionSet::new(30.0, 1);
         s2.update_from_rest(vec![m("B", 1900.0), m("A", 1000.0)], 0.0);
         assert_eq!(s2.desired(0.0).into_iter().collect::<Vec<_>>(), vec!["A"]);
+    }
+
+    fn ts(s: &str) -> f64 {
+        crate::parse::parse_iso_str(s).unwrap()
+    }
+
+    #[test]
+    fn ticker_live_sample_all_coins() {
+        for s in ["KXBTC15M", "KXETH15M", "KXSOL15M", "KXXRP15M", "KXDOGE15M"] {
+            assert_eq!(
+                market_ticker(s, ts("2026-10-24T17:15:00Z")),
+                format!("{s}-26OCT241315-15")
+            );
+        }
+        assert_eq!(
+            market_ticker("KXBTC15M", ts("2026-10-24T17:30:00Z")),
+            "KXBTC15M-26OCT241330-30"
+        );
+    }
+
+    #[test]
+    fn ticker_boundaries() {
+        for (t, want) in [
+            ("2026-10-25T03:45:00Z", "26OCT242345-45"),
+            ("2026-10-25T04:00:00Z", "26OCT250000-00"),
+            ("2026-11-01T03:45:00Z", "26OCT312345-45"),
+            ("2026-11-01T04:00:00Z", "26NOV010000-00"),
+            ("2026-11-01T05:45:00Z", "26NOV010145-45"),
+            ("2026-11-01T06:15:00Z", "26NOV010115-15"),
+            ("2027-01-01T04:45:00Z", "26DEC312345-45"),
+            ("2027-01-01T05:00:00Z", "27JAN010000-00"),
+            ("2027-03-14T06:45:00Z", "27MAR140145-45"),
+            ("2027-03-14T07:00:00Z", "27MAR140300-00"),
+        ] {
+            assert_eq!(
+                market_ticker("KXETH15M", ts(t)),
+                format!("KXETH15M-{want}"),
+                "{t}"
+            );
+        }
+    }
+
+    #[test]
+    fn status_filter() {
+        assert!(discoverable(&json!({"status": "active"})));
+        assert!(discoverable(&json!({"status": "initialized"})));
+        assert!(discoverable(&json!({"status": "Open"})));
+        assert!(discoverable(&json!({"ticker": "X"})));
+        for s in ["closed", "settled", "determined", "finalized"] {
+            assert!(!discoverable(&json!({ "status": s })), "{s}");
+        }
     }
 
     #[test]

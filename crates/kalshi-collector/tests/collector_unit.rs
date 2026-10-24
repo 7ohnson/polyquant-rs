@@ -507,6 +507,11 @@ fn health_json_fields_and_budget() {
         "cpu_pct",
         "rss_mb",
         "errors",
+        "exchange_active",
+        "discovery_stalled",
+        "discovery_empty_s",
+        "discovery_events",
+        "discovery_paths",
     ];
     assert_eq!(keys, python_keys.to_vec());
     assert_eq!(
@@ -677,4 +682,30 @@ fn raw_budget_per_group_alt_dropped_first_btc_kept() {
     let d2 = Tmp::new("grp2");
     let mut c2 = make(&d2.0, |_| {});
     assert!(c2.write_health(now).unwrap().raw_groups.is_none());
+}
+
+#[test]
+fn discovery_stalled_flag_and_reset() {
+    let t = Tmp::new("stall");
+    let mut c = make(&t.0, |_| {});
+    c.exchange_active = Some(true);
+    assert!(!c.check_discovery(1000.0));
+    assert!(!c.check_discovery(1120.0));
+    assert!(c.check_discovery(1121.0));
+    assert_eq!(c.discovery_events, 1);
+    c.check_discovery(1300.0);
+    assert_eq!(c.discovery_events, 1);
+    c.check_discovery(1421.0);
+    assert_eq!(c.discovery_events, 2);
+    let h = serde_json::to_value(c.health(1430.0)).unwrap();
+    assert_eq!(h["discovery_stalled"], json!(true));
+    assert_eq!(h["discovery_empty_s"], json!(430.0));
+    c.subs.subscribed.insert("X".into());
+    assert!(!c.check_discovery(1431.0));
+    c.subs.subscribed.clear();
+    c.exchange_active = Some(false);
+    assert!(!c.check_discovery(5000.0));
+    assert!(!c.check_discovery(6000.0));
+    c.exchange_active = None;
+    assert!(!c.check_discovery(7000.0));
 }

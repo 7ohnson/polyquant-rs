@@ -1,11 +1,12 @@
 use crate::clock::{mono_ns, mono_s, wall_ns, wall_s};
 use crate::collector::Collector;
+use crate::discover::Discovery;
 use crate::throttle::Throttle;
 use anyhow::Result;
 use futures_util::{SinkExt, StreamExt};
 use kalshi_core::backoff::Backoff;
 use kalshi_core::coin_of_series;
-use kalshi_core::market::{market_from_rest, Market};
+use kalshi_core::market::Market;
 use kalshi_core::parse::{num, parse_iso, utc};
 use kalshi_core::pyfmt::py_round_n;
 use kalshi_core::rest::Rest;
@@ -64,7 +65,7 @@ async fn close_ws(ws: &mut Option<WsStream>) {
 
 pub async fn run(mut c: Collector, cfg: RunCfg, stop: impl Future<Output = ()>) -> Result<()> {
     tokio::pin!(stop);
-    let (tx, mut rx) = mpsc::channel::<(Vec<Market>, f64)>(4);
+    let (tx, mut rx) = mpsc::channel::<RestUpdate>(4);
     let mut rest_alive = cfg.rest.is_some();
     let rest_task = cfg.rest.clone().map(|r| {
         tokio::spawn(rest_loop(
@@ -74,6 +75,7 @@ pub async fn run(mut c: Collector, cfg: RunCfg, stop: impl Future<Output = ()>) 
             tx.clone(),
             c.rest_errors.clone(),
             c.o.rest_interval_s,
+            c.o.linger_s,
         ))
     });
     drop(tx);
@@ -168,7 +170,11 @@ pub async fn run(mut c: Collector, cfg: RunCfg, stop: impl Future<Output = ()>) 
                 ping_t.as_mut().reset(Instant::now() + cfg.ping_every);
             }
             r = rx.recv(), if rest_alive => match r {
-                Some((rows, now)) => c.update_markets(rows, now),
+                Some(u) => {
+                    c.exchange_active = u.exchange_active.or(c.exchange_active);
+                    c.discovery_paths = u.paths;
+                    c.update_markets(u.rows, u.now);
+                }
                 None => rest_alive = false,
             },
             _ = &mut retry, if retry_armed && ws.is_none() && connecting.is_none() => {
@@ -235,34 +241,50 @@ fn load_settled_seen(dir: &Path, now: f64) -> Seen {
     s
 }
 
+pub struct RestUpdate {
+    pub rows: Vec<Market>,
+    pub now: f64,
+    pub exchange_active: Option<bool>,
+    pub paths: std::collections::BTreeMap<String, u64>,
+}
+
 pub async fn rest_loop(
     rest: Rest,
     series: Vec<String>,
     dir: PathBuf,
-    tx: mpsc::Sender<(Vec<Market>, f64)>,
+    tx: mpsc::Sender<RestUpdate>,
     errors: Arc<AtomicU64>,
     interval_s: f64,
+    linger_s: f64,
 ) {
     let mut thr = Throttle::new(60.0);
     let mut seen = load_settled_seen(&dir, wall_s());
+    let mut disco = Discovery::new(linger_s);
     loop {
-        let now = wall_s();
-        let mut rows = Vec::new();
-        for s in &series {
-            match rest.open_markets(s).await {
-                Ok(v) => rows.extend(
-                    v.iter()
-                        .filter_map(|r| market_from_rest(r, coin_of_series(s))),
-                ),
-                Err(e) => {
-                    errors.fetch_add(1, Ordering::Relaxed);
-                    thr.log("rest", Level::WARN, || {
-                        format!("REST open {s} 失败: {}", trunc(&format!("{e:#}"), 160))
-                    });
-                }
+        let exchange_active = match rest.exchange_status().await {
+            Ok(v) => v.get("exchange_active").and_then(Value::as_bool),
+            Err(e) => {
+                thr.log("rest_status", Level::WARN, || {
+                    format!(
+                        "REST exchange/status 失败: {}",
+                        trunc(&format!("{e:#}"), 160)
+                    )
+                });
+                None
             }
+        };
+        let now = wall_s();
+        let rows = disco.round(&rest, &series, now).await;
+        if disco.errors_last > 0 {
+            errors.fetch_add(disco.errors_last, Ordering::Relaxed);
         }
-        if tx.send((rows, now)).await.is_err() {
+        let u = RestUpdate {
+            rows,
+            now,
+            exchange_active,
+            paths: disco.paths.clone(),
+        };
+        if tx.send(u).await.is_err() {
             return;
         }
         for s in &series {
