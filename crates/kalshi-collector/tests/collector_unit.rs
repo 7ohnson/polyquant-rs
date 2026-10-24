@@ -631,3 +631,50 @@ fn real_frames_20261022() {
     );
     assert!(h.lat_src_ms_n >= 3);
 }
+
+#[test]
+fn raw_budget_per_group_alt_dropped_first_btc_kept() {
+    use kalshi_collector::collector::raw_group;
+    assert_eq!(
+        (
+            raw_group("KXBTC15M-26OCT241200-00"),
+            raw_group("KXETH15M-X"),
+            raw_group("KXSOL15M-X"),
+            raw_group("KXDOGE15M-X")
+        ),
+        ("BTC", "ETH", "ALT", "ALT")
+    );
+    let d = Tmp::new("grp");
+    let mut c = make(&d.0, |o| {
+        o.raw_day_budget_mb = 1e6;
+        o.raw_budget_major_mb = Some(1e6);
+        o.raw_budget_alt_mb = Some(0.00001);
+    });
+    let now = wall_s();
+    let junk: String = (0..4000)
+        .map(|i| format!("{:02x}", (i * 7919 % 251) as u8))
+        .collect();
+    c.raw.write(format!("{junk}\n").as_bytes(), now);
+    c.flush();
+    c.raw_group_bytes.insert("ALT".into(), 900);
+    c.raw_group_bytes.insert("BTC".into(), 100);
+    let h = c.write_health(now).unwrap();
+    let g = h.raw_groups.clone().unwrap();
+    assert!(
+        g["ALT"].suppressed && !g["BTC"].suppressed && !g["ETH"].suppressed,
+        "{g:?}"
+    );
+    assert!(!h.raw_suppressed);
+    let before = c.raw_dropped_budget;
+    let tr = |t: &str| {
+        json!({"type": "trade", "sid": 9, "msg": {"market_ticker": t, "yes_price_dollars": "0.5", "count_fp": "1.00", "taker_side": "yes"}}).to_string()
+    };
+    c.handle_text(&tr("KXSOL15M-26OCT241200-00"), wall_ns(), mono_ns());
+    assert_eq!(c.raw_dropped_budget, before + 1);
+    c.handle_text(&tr("KXBTC15M-26OCT241200-00"), wall_ns(), mono_ns());
+    assert_eq!(c.raw_dropped_budget, before + 1);
+    assert_eq!(c.raw_group_dropped.get("ALT"), Some(&1));
+    let d2 = Tmp::new("grp2");
+    let mut c2 = make(&d2.0, |_| {});
+    assert!(c2.write_health(now).unwrap().raw_groups.is_none());
+}

@@ -30,6 +30,10 @@ struct Args {
     ws_compression: String,
     #[arg(long, default_value_t = 280.0)]
     raw_day_budget_mb: f64,
+    #[arg(long)]
+    raw_budget_major_mb: Option<f64>,
+    #[arg(long)]
+    raw_budget_alt_mb: Option<f64>,
     #[arg(long, default_value = "cfbenchmarks_value_5hz,cfbenchmarks_value")]
     index_channels: String,
     #[arg(long, default_value = "INFO")]
@@ -102,6 +106,8 @@ fn real_main() -> Result<()> {
         data_dir: a.data_dir.clone(),
         raw_trem_max_s: a.raw_trem_max,
         raw_day_budget_mb: a.raw_day_budget_mb,
+        raw_budget_major_mb: a.raw_budget_major_mb,
+        raw_budget_alt_mb: a.raw_budget_alt_mb,
         orderbook_trem_max_s: a.orderbook_trem_max,
         series: series.clone(),
         max_markets: 4 * series.len(),

@@ -31,6 +31,8 @@ pub struct Opts {
     pub orderbook_trem_max_s: Option<f64>,
     pub orderbook_linger_s: f64,
     pub raw_day_budget_mb: f64,
+    pub raw_budget_major_mb: Option<f64>,
+    pub raw_budget_alt_mb: Option<f64>,
     pub health_interval_s: f64,
     pub flush_s: f64,
     pub resync_min_gap_s: f64,
@@ -56,6 +58,8 @@ impl Default for Opts {
             orderbook_trem_max_s: None,
             orderbook_linger_s: 5.0,
             raw_day_budget_mb: 280.0,
+            raw_budget_major_mb: None,
+            raw_budget_alt_mb: None,
             health_interval_s: 60.0,
             flush_s: 5.0,
             resync_min_gap_s: 5.0,
@@ -98,6 +102,23 @@ pub struct LastTrade {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct RawGroupHealth {
+    pub est_mb: f64,
+    pub budget_mb: f64,
+    pub suppressed: bool,
+    pub dropped: u64,
+}
+
+pub fn raw_group(ticker: &str) -> &'static str {
+    let series = ticker.split('-').next().unwrap_or("");
+    match kalshi_core::coin_of_series(series) {
+        "BTC" => "BTC",
+        "ETH" => "ETH",
+        _ => "ALT",
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct Health {
     pub ts: f64,
     pub utc: String,
@@ -131,6 +152,8 @@ pub struct Health {
     pub raw_dropped_budget: u64,
     pub raw_suppressed: bool,
     pub disk_day_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_groups: Option<BTreeMap<String, RawGroupHealth>>,
     pub disk_free_bytes: Option<u64>,
     pub cpu_pct: Option<f64>,
     pub rss_mb: f64,
@@ -195,6 +218,10 @@ pub struct Collector {
     pub raw_dropped_trem: u64,
     pub raw_dropped_budget: u64,
     pub raw_suppressed: bool,
+    pub raw_group_bytes: BTreeMap<String, u64>,
+    pub raw_group_dropped: BTreeMap<String, u64>,
+    pub raw_group_suppressed: std::collections::BTreeSet<String>,
+    raw_group_day: String,
     pub last_msg_mono: Option<f64>,
     cpu_prev: Option<(f64, f64)>,
     pub thr: Throttle,
@@ -260,6 +287,10 @@ impl Collector {
             raw_dropped_trem: 0,
             raw_dropped_budget: 0,
             raw_suppressed: false,
+            raw_group_bytes: BTreeMap::new(),
+            raw_group_dropped: BTreeMap::new(),
+            raw_group_suppressed: Default::default(),
+            raw_group_day: String::new(),
             last_msg_mono: None,
             cpu_prev: None,
             thr: Throttle::new(60.0),
@@ -477,6 +508,29 @@ impl Collector {
 
     // ---------------- message handling
 
+    fn group_budgets(&self) -> bool {
+        self.o.raw_budget_major_mb.is_some() || self.o.raw_budget_alt_mb.is_some()
+    }
+
+    fn budget_drop(&mut self, ticker: Option<&str>) -> bool {
+        let g = ticker.map(raw_group).unwrap_or("ALT");
+        if self.raw_suppressed || self.raw_group_suppressed.contains(g) {
+            self.raw_dropped_budget += 1;
+            if self.group_budgets() {
+                *self.raw_group_dropped.entry(g.to_string()).or_default() += 1;
+            }
+            return true;
+        }
+        false
+    }
+
+    fn account_raw(&mut self, ticker: Option<&str>, n: usize) {
+        if self.group_budgets() {
+            let g = ticker.map(raw_group).unwrap_or("ALT");
+            *self.raw_group_bytes.entry(g.to_string()).or_default() += n as u64;
+        }
+    }
+
     fn trem(&self, ticker: &str, now: f64) -> Option<f64> {
         self.subs.markets.get(ticker).map(|m| m.close_ts - now)
     }
@@ -562,8 +616,7 @@ impl Collector {
                 b.last_srv_ms = srv_ms;
             }
         }
-        if self.raw_suppressed {
-            self.raw_dropped_budget += 1;
+        if self.budget_drop(ticker) {
             return;
         }
         if self.o.raw_trem_max_s > 0.0 {
@@ -574,6 +627,7 @@ impl Collector {
                 }
             }
         }
+        self.account_raw(ticker, text.len());
         self.raw_line(
             text,
             wns,
@@ -656,8 +710,7 @@ impl Collector {
         let is_market = MARKET_CHANNELS.contains(&channel.as_str())
             && !matches!(typ, "subscribed" | "ok" | "unsubscribed" | "error");
         if is_market && typ != "orderbook_snapshot" {
-            if self.raw_suppressed {
-                self.raw_dropped_budget += 1;
+            if self.budget_drop(ticker.as_deref()) {
                 return;
             }
             if self.o.raw_trem_max_s > 0.0 {
@@ -668,6 +721,9 @@ impl Collector {
                     }
                 }
             }
+        }
+        if is_market {
+            self.account_raw(ticker.as_deref(), text.len());
         }
         self.raw_line(
             text,
@@ -885,6 +941,7 @@ impl Collector {
         let raw_b = sysinfo::dir_bytes(&day);
         let snap_b = std::fs::metadata(&snap_p).map(|m| m.len()).unwrap_or(0);
         self.raw_suppressed = (raw_b + snap_b) as f64 > self.o.raw_day_budget_mb * 1048576.0;
+        let raw_groups = self.update_group_budgets(&u.format("%Y-%m-%d").to_string(), raw_b);
         let mut msgs = std::mem::take(&mut self.msg_counts);
         if self.n_delta_window > 0 {
             *msgs.entry("orderbook_delta".into()).or_default() += self.n_delta_window;
@@ -929,6 +986,7 @@ impl Collector {
             raw_dropped_budget: self.raw_dropped_budget,
             raw_suppressed: self.raw_suppressed,
             disk_day_bytes: raw_b + snap_b,
+            raw_groups,
             disk_free_bytes: if self.dir.exists() {
                 sysinfo::disk_free(&self.dir)
             } else {
@@ -942,6 +1000,57 @@ impl Collector {
         self.lat_src_ms.clear();
         self.lat_ms_s.clear();
         h
+    }
+
+    fn update_group_budgets(
+        &mut self,
+        day: &str,
+        raw_b: u64,
+    ) -> Option<BTreeMap<String, RawGroupHealth>> {
+        if !self.group_budgets() {
+            return None;
+        }
+        if self.raw_group_day != day {
+            let first = self.raw_group_day.is_empty();
+            self.raw_group_day = day.to_string();
+            if !first {
+                self.raw_group_bytes.clear();
+                self.raw_group_dropped.clear();
+                self.raw_group_suppressed.clear();
+            }
+        }
+        let tot: u64 = self.raw_group_bytes.values().sum();
+        let mut out = BTreeMap::new();
+        for g in ["BTC", "ETH", "ALT"] {
+            let budget = if g == "ALT" {
+                self.o.raw_budget_alt_mb
+            } else {
+                self.o.raw_budget_major_mb
+            };
+            let Some(budget) = budget else { continue };
+            let ub = self.raw_group_bytes.get(g).copied().unwrap_or(0);
+            let est = if tot > 0 {
+                raw_b as f64 * ub as f64 / tot as f64
+            } else {
+                0.0
+            };
+            let sup = est > budget * 1048576.0;
+            if sup {
+                self.raw_group_suppressed.insert(g.to_string());
+            } else {
+                self.raw_group_suppressed.remove(g);
+            }
+            out.insert(
+                g.to_string(),
+                RawGroupHealth {
+                    est_mb: py_round_n(est / 1048576.0, 1),
+                    budget_mb: budget,
+                    suppressed: sup,
+                    dropped: self.raw_group_dropped.get(g).copied().unwrap_or(0),
+                },
+            );
+        }
+        Some(out)
     }
 
     pub fn write_health(&mut self, now: f64) -> std::io::Result<Health> {
