@@ -28,12 +28,23 @@ pub fn hosts(env: &str) -> Option<(&'static str, &'static str)> {
     }
 }
 
-pub const SERIES: [(&str, &str); 2] = [("KXBTC15M", "BTC"), ("KXETH15M", "ETH")];
+pub const SERIES: [(&str, &str); 5] = [
+    ("KXBTC15M", "BTC"),
+    ("KXETH15M", "ETH"),
+    ("KXSOL15M", "SOL"),
+    ("KXXRP15M", "XRP"),
+    ("KXDOGE15M", "DOGE"),
+];
+
+pub const DEFAULT_SERIES: [&str; 2] = ["KXBTC15M", "KXETH15M"];
 
 pub fn index_of_coin(coin: &str) -> Option<&'static str> {
     match coin {
         "BTC" => Some("BRTI"),
         "ETH" => Some("ETHUSD_RTI"),
+        "SOL" => Some("SOLUSD_RTI"),
+        "XRP" => Some("XRPUSD_RTI"),
+        "DOGE" => Some("DOGEUSD_RTI"),
         _ => None,
     }
 }

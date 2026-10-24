@@ -46,9 +46,9 @@ impl Default for Opts {
     fn default() -> Self {
         Opts {
             data_dir: PathBuf::from("data/kalshi"),
-            series: kalshi_core::SERIES
+            series: kalshi_core::DEFAULT_SERIES
                 .iter()
-                .map(|(s, _)| s.to_string())
+                .map(|s| s.to_string())
                 .collect(),
             rest_interval_s: 60.0,
             stale_s: 30.0,

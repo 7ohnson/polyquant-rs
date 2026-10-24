@@ -91,18 +91,20 @@ fn real_main() -> Result<()> {
             .iter()
             .any(|c| kalshi_core::index_of_coin(c).is_none())
     {
-        bail!("[配置错] --coins 只支持 [\"BTC\", \"ETH\"]");
+        bail!("[配置错] --coins 只支持 [\"BTC\", \"ETH\", \"SOL\", \"XRP\", \"DOGE\"]");
     }
+    let series: Vec<String> = kalshi_core::SERIES
+        .iter()
+        .filter(|(_, c)| coins.iter().any(|x| x == c))
+        .map(|(s, _)| s.to_string())
+        .collect();
     let opts = Opts {
         data_dir: a.data_dir.clone(),
         raw_trem_max_s: a.raw_trem_max,
         raw_day_budget_mb: a.raw_day_budget_mb,
         orderbook_trem_max_s: a.orderbook_trem_max,
-        series: kalshi_core::SERIES
-            .iter()
-            .filter(|(_, c)| coins.iter().any(|x| x == c))
-            .map(|(s, _)| s.to_string())
-            .collect(),
+        series: series.clone(),
+        max_markets: 4 * series.len(),
         index_ids: coins
             .iter()
             .filter_map(|c| kalshi_core::index_of_coin(c))
