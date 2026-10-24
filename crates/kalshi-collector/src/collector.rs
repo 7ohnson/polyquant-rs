@@ -718,6 +718,14 @@ impl Collector {
         }
         let is_index_ch = INDEX_CHANNELS.contains(&channel.as_str());
         if matches!(typ, "subscribed" | "ok" | "unsubscribed" | "error") {
+            if matches!(typ, "ok" | "unsubscribed") && sid.is_some() {
+                let seq = frame.get("seq").and_then(Value::as_i64);
+                if let (Some(Some(last)), Some(q)) = (self.ob_seq.get(&sid).copied(), seq) {
+                    if q == last + 1 {
+                        self.ob_seq.insert(sid, Some(q));
+                    }
+                }
+            }
             self.on_control(frame, typ, msg);
         } else if typ == "orderbook_snapshot" && ticker.is_some() {
             let seq = frame.get("seq").and_then(Value::as_i64);

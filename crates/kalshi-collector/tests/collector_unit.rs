@@ -183,6 +183,30 @@ fn orderbook_only_inside_trem_window() {
 }
 
 #[test]
+fn update_subscription_ack_seq_is_not_a_gap() {
+    let d = Tmp::new("ackseq");
+    let mut c = make(&d.0, |_| {});
+    let now = wall_s();
+    c.on_connected(now);
+    let mut next = 0;
+    c.update_markets(vec![mk("T", "BTC", now + 600.0)], now);
+    pump(&mut c, &mut next);
+    let sid = c.channel_sid["orderbook_delta"];
+    c.handle_text(&snapshot(sid, 1, "T", &[(0.5, 10.0)], &[(0.4, 10.0)]), wall_ns(), mono_ns());
+    c.handle_text(&delta(sid, 2, "T", "yes", 0.51, 3.0), wall_ns(), mono_ns());
+    let ok = json!({"type": "ok", "id": 999, "sid": sid, "seq": 3, "msg": {"market_tickers": ["OLD"]}}).to_string();
+    c.handle_text(&ok, wall_ns(), mono_ns());
+    c.handle_text(&delta(sid, 4, "T", "yes", 0.52, 3.0), wall_ns(), mono_ns());
+    assert_eq!(c.seq_gaps, 0);
+    assert!(c.books["T"].valid);
+    let ok = json!({"type": "unsubscribed", "id": 1000, "sid": sid, "seq": 7}).to_string();
+    c.handle_text(&ok, wall_ns(), mono_ns());
+    c.handle_text(&delta(sid, 8, "T", "yes", 0.53, 3.0), wall_ns(), mono_ns());
+    assert_eq!(c.seq_gaps, 1);
+    c.raw.close();
+}
+
+#[test]
 fn seq_gap_triggers_resubscribe() {
     let d = Tmp::new("gap");
     let mut c = make(&d.0, |_| {});
