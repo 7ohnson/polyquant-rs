@@ -8,6 +8,7 @@ members = [
     "crates/kalshi-journal",
     "crates/kalshi-collector",
     "crates/kalshi-runner",
+    "replay",
 ]
 
 [workspace.package]
