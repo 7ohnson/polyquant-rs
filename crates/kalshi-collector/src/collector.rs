@@ -2,7 +2,7 @@ use crate::clock::mono_s;
 use crate::sysinfo;
 use crate::throttle::Throttle;
 use crate::writer::{GzWriter, WriterThread};
-use kalshi_core::book::{Book, DeltaMsg};
+use kalshi_core::book::{value_clock, Book, DeltaMsg, TopClock};
 pub use kalshi_core::index::IndexState;
 use kalshi_core::index::IndexTracker;
 use kalshi_core::market::{Market, SubscriptionSet};
@@ -148,6 +148,13 @@ pub struct Health {
     pub seq_gaps: u64,
     pub resyncs: u64,
     pub rest_errors: u64,
+    pub clock_gap_n: u64,
+    pub clock_gap_sum: u64,
+    pub clock_gap_max: u64,
+    pub clock_gap_unknown: u64,
+    pub clock_regress: u64,
+    pub clock_missing: u64,
+    pub clock_gap_pending: usize,
     pub raw_dropped_trem: u64,
     pub raw_dropped_budget: u64,
     pub raw_suppressed: bool,
@@ -166,6 +173,34 @@ pub struct Health {
 }
 
 pub const DISCOVERY_STALL_S: f64 = 120.0;
+pub const GAP_PENDING_MAX_AGE_S: f64 = 60.0;
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GapRound {
+    pub reason: String,
+    pub n: u64,
+    pub sum: u64,
+    pub max: u64,
+    pub unknown: u64,
+    pub regress: u64,
+    pub expired: u64,
+}
+
+impl GapRound {
+    fn new(reason: &str) -> Self {
+        GapRound {
+            reason: reason.chars().take(40).collect(),
+            ..Default::default()
+        }
+    }
+
+    pub fn line(&self) -> String {
+        format!(
+            "clock 断号量化[{}]:市场 {} skip 和 {} 最大 {} 未知 {} 回退 {} 过期 {}",
+            self.reason, self.n, self.sum, self.max, self.unknown, self.regress, self.expired
+        )
+    }
+}
 pub const DISCOVERY_EVENT_GAP_S: f64 = 300.0;
 
 pub fn pctl(xs: &VecDeque<f64>, q: f64) -> Option<f64> {
@@ -216,6 +251,15 @@ pub struct Collector {
     pub reconnects: u64,
     pub seq_gaps: u64,
     pub resyncs: u64,
+    pub gap_pending: HashMap<String, (Option<i64>, f64)>,
+    pub clock_gap_n: u64,
+    pub clock_gap_sum: u64,
+    pub clock_gap_max: u64,
+    pub clock_gap_unknown: u64,
+    pub clock_regress: u64,
+    pub clock_missing: u64,
+    pub gap_round: Option<GapRound>,
+    pub last_gap_round: Option<GapRound>,
     pub rest_errors: std::sync::Arc<std::sync::atomic::AtomicU64>,
     pub ws_errors: VecDeque<String>,
     pub msg_counts: BTreeMap<String, u64>,
@@ -291,6 +335,15 @@ impl Collector {
             reconnects: 0,
             seq_gaps: 0,
             resyncs: 0,
+            gap_pending: HashMap::new(),
+            clock_gap_n: 0,
+            clock_gap_sum: 0,
+            clock_gap_max: 0,
+            clock_gap_unknown: 0,
+            clock_regress: 0,
+            clock_missing: 0,
+            gap_round: None,
+            last_gap_round: None,
             rest_errors: Default::default(),
             ws_errors: VecDeque::new(),
             msg_counts: BTreeMap::new(),
@@ -351,6 +404,7 @@ impl Collector {
         let lived = self.conn_started.map(|t| mono_s() - t).unwrap_or(0.0);
         self.connected = false;
         self.conn_started = None;
+        self.stash_gap_clocks("reconnect");
         self.books.clear();
         self.subs.subscribed.clear();
         self.outbox.clear();
@@ -364,6 +418,7 @@ impl Collector {
         self.channel_sid.clear();
         self.ob_seq.clear();
         self.chan_tickers.clear();
+        self.stash_gap_clocks("reconnect");
         self.books.clear();
         self.subs.subscribed.clear();
         self.outbox.clear();
@@ -507,6 +562,7 @@ impl Collector {
                 Kind::Unsub("orderbook_delta".into()),
             );
         }
+        self.stash_gap_clocks(reason);
         for b in self.books.values_mut() {
             b.valid = false;
         }
@@ -519,6 +575,81 @@ impl Collector {
             self.subscribe_markets("orderbook_delta", &want_ob);
             self.chan_tickers.insert("orderbook_delta".into(), want_ob);
         }
+    }
+
+    pub fn stash_gap_clocks(&mut self, reason: &str) {
+        self.expire_gap_pending();
+        let now = mono_s();
+        let mut added = 0usize;
+        for (t, b) in &self.books {
+            if b.valid && !self.gap_pending.contains_key(t) {
+                self.gap_pending.insert(t.clone(), (b.last_clock, now));
+                added += 1;
+            }
+        }
+        if added > 0 && self.gap_round.is_none() {
+            self.gap_round = Some(GapRound::new(reason));
+        }
+    }
+
+    fn settle_gap_clock(&mut self, ticker: &str, snap_clock: Option<i64>) {
+        let Some((old, _)) = self.gap_pending.remove(ticker) else {
+            return;
+        };
+        let r = self.gap_round.get_or_insert_with(|| GapRound::new("?"));
+        r.n += 1;
+        match (old, snap_clock) {
+            (Some(o), Some(s)) => {
+                let skip = s.saturating_sub(o);
+                if skip >= 1 {
+                    let k = skip as u64;
+                    self.clock_gap_n += 1;
+                    self.clock_gap_sum = self.clock_gap_sum.saturating_add(k);
+                    self.clock_gap_max = self.clock_gap_max.max(k);
+                    r.sum = r.sum.saturating_add(k);
+                    r.max = r.max.max(k);
+                } else if skip < 0 {
+                    self.clock_regress += 1;
+                    r.regress += 1;
+                }
+            }
+            _ => {
+                self.clock_gap_unknown += 1;
+                r.unknown += 1;
+            }
+        }
+        if self.gap_pending.is_empty() {
+            self.log_gap_round();
+        }
+    }
+
+    pub fn expire_gap_pending(&mut self) {
+        let Some(cs) = self.conn_started else {
+            return;
+        };
+        if self.gap_pending.is_empty() {
+            return;
+        }
+        let cutoff = mono_s() - GAP_PENDING_MAX_AGE_S;
+        let before = self.gap_pending.len();
+        self.gap_pending.retain(|_, (_, ts)| ts.max(cs) >= cutoff);
+        let gone = (before - self.gap_pending.len()) as u64;
+        if gone > 0 {
+            if let Some(r) = self.gap_round.as_mut() {
+                r.expired += gone;
+            }
+            if self.gap_pending.is_empty() {
+                self.log_gap_round();
+            }
+        }
+    }
+
+    fn log_gap_round(&mut self) {
+        let Some(r) = self.gap_round.take() else {
+            return;
+        };
+        self.thr.log("clockgap", Level::INFO, || r.line());
+        self.last_gap_round = Some(r);
     }
 
     pub fn update_markets(&mut self, rows: Vec<Market>, now: f64) {
@@ -651,12 +782,22 @@ impl Collector {
                 fmt_opt(last),
                 fmt_opt(seq)
             );
+            self.stash_gap_clocks("seq_gap");
             self.resync_orderbook(&reason, wns as f64 / 1e9);
             return;
         }
         self.ob_seq.insert(sid, seq);
+        let mut ck = dm.clock;
+        if ck.is_none() {
+            ck = serde_json::from_str::<TopClock>(text)
+                .ok()
+                .and_then(|t| t.clock);
+            if ck.is_none() {
+                self.clock_missing += 1;
+            }
+        }
         if let Some(b) = ticker.and_then(|t| self.books.get_mut(t)) {
-            if b.apply_delta(&dm, seq, Some(wns)) && srv_ms.is_some() {
+            if b.apply_delta(&dm, seq, Some(wns), ck) && srv_ms.is_some() {
                 b.last_srv_ms = srv_ms;
             }
         }
@@ -732,10 +873,14 @@ impl Collector {
             if sid_v.is_some() {
                 self.ob_seq.insert(sid, seq);
             }
+            let ck = value_clock(msg.get("clock")).or_else(|| value_clock(frame.get("clock")));
             let t = ticker.clone().unwrap_or_default();
             let b = self.books.entry(t.clone()).or_insert_with(|| Book::new(&t));
-            b.apply_snapshot(msg, seq, Some(wns));
+            b.apply_snapshot(msg, seq, Some(wns), ck);
             b.last_srv_ms = srv_ms;
+            if self.gap_pending.contains_key(&t) {
+                self.settle_gap_clock(&t, ck);
+            }
         } else if typ == "trade" && ticker.is_some() {
             let (px, qty, side) = parse_trade(msg);
             self.last_trade.insert(
@@ -978,6 +1123,7 @@ impl Collector {
     // ---------------- health
 
     pub fn health(&mut self, now: f64) -> Health {
+        self.expire_gap_pending();
         let cpu = sysinfo::cpu_seconds();
         let mono = mono_s();
         let cpu_pct = self.cpu_prev.and_then(|(c0, m0)| {
@@ -1034,6 +1180,13 @@ impl Collector {
             seq_gaps: self.seq_gaps,
             resyncs: self.resyncs,
             rest_errors: self.rest_errors.load(std::sync::atomic::Ordering::Relaxed),
+            clock_gap_n: self.clock_gap_n,
+            clock_gap_sum: self.clock_gap_sum,
+            clock_gap_max: self.clock_gap_max,
+            clock_gap_unknown: self.clock_gap_unknown,
+            clock_regress: self.clock_regress,
+            clock_missing: self.clock_missing,
+            clock_gap_pending: self.gap_pending.len(),
             raw_dropped_trem: self.raw_dropped_trem,
             raw_dropped_budget: self.raw_dropped_budget,
             raw_suppressed: self.raw_suppressed,

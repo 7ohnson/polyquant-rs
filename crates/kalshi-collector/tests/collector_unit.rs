@@ -1,6 +1,6 @@
 use flate2::read::MultiGzDecoder;
-use kalshi_collector::clock::{mono_ns, wall_ns, wall_s};
-use kalshi_collector::collector::{Collector, IndexState, Opts};
+use kalshi_collector::clock::{mono_ns, mono_s, wall_ns, wall_s};
+use kalshi_collector::collector::{Collector, GapRound, IndexState, Opts};
 use kalshi_core::market::Market;
 use kalshi_core::snapshot::SNAP_FIELDS;
 use serde_json::{json, Value};
@@ -319,7 +319,7 @@ fn per_second_row_fields() {
     let mut b = kalshi_core::book::Book::new("T");
     let s: Value =
         serde_json::from_str(&snapshot(1, 7, "T", &[(0.93, 50.0)], &[(0.05, 40.0)])).unwrap();
-    b.apply_snapshot(&s["msg"], Some(7), Some(((now - 0.25) * 1e9) as i64));
+    b.apply_snapshot(&s["msg"], Some(7), Some(((now - 0.25) * 1e9) as i64), None);
     c.books.insert("T".into(), b);
     c.index.state.insert(
         "BRTI".into(),
@@ -523,6 +523,13 @@ fn health_json_fields_and_budget() {
         "seq_gaps",
         "resyncs",
         "rest_errors",
+        "clock_gap_n",
+        "clock_gap_sum",
+        "clock_gap_max",
+        "clock_gap_unknown",
+        "clock_regress",
+        "clock_missing",
+        "clock_gap_pending",
         "raw_dropped_trem",
         "raw_dropped_budget",
         "raw_suppressed",
@@ -732,4 +739,240 @@ fn discovery_stalled_flag_and_reset() {
     assert!(!c.check_discovery(6000.0));
     c.exchange_active = None;
     assert!(!c.check_discovery(7000.0));
+}
+
+fn with_clock(f: String, clock: Option<i64>, top: bool) -> String {
+    let Some(ck) = clock else { return f };
+    let mut v: Value = serde_json::from_str(&f).unwrap();
+    if top {
+        v["clock"] = json!(ck);
+    } else {
+        v["msg"]["clock"] = json!(ck);
+    }
+    v.to_string()
+}
+
+#[test]
+fn book_last_clock_snapshot_delta() {
+    let mut b = kalshi_core::book::Book::new("T");
+    assert_eq!(b.last_clock, None);
+    let s: Value =
+        serde_json::from_str(&snapshot(1, 1, "T", &[(0.5, 10.0)], &[(0.4, 10.0)])).unwrap();
+    b.apply_snapshot(&s["msg"], Some(1), Some(1), Some(100));
+    assert_eq!(b.last_clock, Some(100));
+    let dv: Value = serde_json::from_str(&delta(1, 2, "T", "yes", 0.51, 3.0)).unwrap();
+    let dt = dv["msg"].to_string();
+    let dm: kalshi_core::book::DeltaMsg = serde_json::from_str(&dt).unwrap();
+    assert!(b.apply_delta(&dm, Some(2), Some(2), Some(103)));
+    assert_eq!(b.last_clock, Some(103));
+    let dv: Value = serde_json::from_str(&delta(1, 3, "T", "yes", 0.52, 3.0)).unwrap();
+    let dt = dv["msg"].to_string();
+    let dm: kalshi_core::book::DeltaMsg = serde_json::from_str(&dt).unwrap();
+    assert!(b.apply_delta(&dm, Some(3), Some(3), dm.clock));
+    assert_eq!(b.last_clock, None);
+}
+
+fn gap_scenario(
+    d: &Path,
+    snap_c: Option<i64>,
+    delta_c: Option<i64>,
+    gap_c: Option<i64>,
+    new_c: Option<i64>,
+    top: bool,
+) -> Collector {
+    let mut c = make(d, |_| {});
+    let now = wall_s();
+    c.on_connected(now);
+    let mut next = 0;
+    c.update_markets(vec![mk("T", "BTC", now + 600.0)], now);
+    pump(&mut c, &mut next);
+    let sid = c.channel_sid["orderbook_delta"];
+    for f in [
+        with_clock(
+            snapshot(sid, 1, "T", &[(0.5, 10.0)], &[(0.4, 10.0)]),
+            snap_c,
+            top,
+        ),
+        with_clock(delta(sid, 2, "T", "yes", 0.51, 3.0), delta_c, top),
+    ] {
+        c.handle_text(&f, wall_ns(), mono_ns());
+    }
+    assert_eq!(c.books["T"].last_clock, delta_c);
+    c.handle_text(
+        &with_clock(delta(sid, 4, "T", "yes", 0.52, 3.0), gap_c, top),
+        wall_ns(),
+        mono_ns(),
+    );
+    assert_eq!(c.seq_gaps, 1);
+    assert_eq!(c.gap_pending["T"].0, delta_c);
+    pump(&mut c, &mut next);
+    let nsid = c.channel_sid["orderbook_delta"];
+    assert_ne!(nsid, sid);
+    c.handle_text(
+        &with_clock(
+            snapshot(nsid, 1, "T", &[(0.6, 1.0)], &[(0.3, 1.0)]),
+            new_c,
+            top,
+        ),
+        wall_ns(),
+        mono_ns(),
+    );
+    assert!(c.books["T"].valid);
+    assert_eq!(c.books["T"].last_clock, new_c);
+    assert!(c.gap_pending.is_empty());
+    assert!(c.gap_round.is_none());
+    let line = c.last_gap_round.as_ref().expect("汇总已出").line();
+    assert!(line.starts_with("clock 断号量化[seq_gap]"));
+    assert!(line.chars().count() <= 200);
+    c
+}
+
+#[test]
+fn seq_gap_then_snapshot_skip_7() {
+    let d = Tmp::new("ck7");
+    let c = gap_scenario(&d.0, Some(100), Some(103), Some(104), Some(110), false);
+    assert_eq!((c.clock_gap_n, c.clock_gap_sum, c.clock_gap_max), (1, 7, 7));
+    assert_eq!(
+        (c.clock_gap_unknown, c.clock_regress, c.clock_missing),
+        (0, 0, 0)
+    );
+    assert!(c
+        .last_gap_round
+        .as_ref()
+        .unwrap()
+        .line()
+        .contains("市场 1 skip 和 7 最大 7"));
+}
+
+#[test]
+fn clock_at_frame_top_level_fallback() {
+    let d = Tmp::new("cktop");
+    let c = gap_scenario(&d.0, Some(100), Some(103), Some(104), Some(110), true);
+    assert_eq!((c.clock_gap_n, c.clock_gap_sum, c.clock_missing), (1, 7, 0));
+}
+
+#[test]
+fn snapshot_clock_regress() {
+    let d = Tmp::new("ckreg");
+    let c = gap_scenario(&d.0, Some(100), Some(103), Some(104), Some(50), false);
+    assert_eq!(c.clock_regress, 1);
+    assert_eq!(
+        (
+            c.clock_gap_n,
+            c.clock_gap_sum,
+            c.clock_gap_max,
+            c.clock_gap_unknown
+        ),
+        (0, 0, 0, 0)
+    );
+}
+
+#[test]
+fn no_clock_frames_stay_none_and_count_unknown() {
+    let d = Tmp::new("cknone");
+    let c = gap_scenario(&d.0, None, None, None, None, false);
+    assert_eq!(c.books["T"].last_clock, None);
+    assert_eq!(c.clock_gap_unknown, 1);
+    assert_eq!(c.clock_missing, 1);
+    assert_eq!((c.clock_gap_n, c.clock_gap_sum, c.clock_regress), (0, 0, 0));
+    assert!(c.last_gap_round.as_ref().unwrap().line().contains("未知 1"));
+}
+
+#[test]
+fn reconnect_compares_old_last_clock_with_new_snapshot() {
+    let d = Tmp::new("ckrec");
+    let mut c = make(&d.0, |_| {});
+    let now = wall_s();
+    let mut b = kalshi_core::book::Book::new("T");
+    let s: Value =
+        serde_json::from_str(&snapshot(1, 1, "T", &[(0.5, 10.0)], &[(0.4, 10.0)])).unwrap();
+    b.apply_snapshot(&s["msg"], Some(1), Some(1), Some(200));
+    c.books.insert("T".into(), b);
+    c.books
+        .insert("U".into(), kalshi_core::book::Book::new("U"));
+    c.on_disconnect(now, "ConnectionClosed", "x");
+    assert!(c.books.is_empty());
+    c.on_connected(now);
+    assert_eq!(c.gap_pending.keys().collect::<Vec<_>>(), vec!["T"]);
+    c.handle_text(
+        &with_clock(
+            snapshot(9, 1, "T", &[(0.6, 1.0)], &[(0.3, 1.0)]),
+            Some(212),
+            false,
+        ),
+        wall_ns(),
+        mono_ns(),
+    );
+    assert_eq!(
+        (c.clock_gap_n, c.clock_gap_sum, c.clock_gap_max),
+        (1, 12, 12)
+    );
+    assert!(c.gap_pending.is_empty());
+    assert_eq!(c.last_gap_round.as_ref().unwrap().reason, "reconnect");
+}
+
+#[test]
+fn pending_expires_only_while_connected() {
+    let d = Tmp::new("ckexp");
+    let mut c = make(&d.0, |_| {});
+    c.gap_pending
+        .insert("T".into(), (Some(5), mono_s() - 999.0));
+    c.gap_round = Some(GapRound {
+        reason: "seq_gap".into(),
+        ..Default::default()
+    });
+    c.expire_gap_pending();
+    assert!(c.gap_pending.contains_key("T"));
+    c.conn_started = Some(mono_s() - 999.0);
+    c.expire_gap_pending();
+    assert!(c.gap_pending.is_empty());
+    assert!(c.gap_round.is_none());
+    assert_eq!(c.last_gap_round.as_ref().unwrap().expired, 1);
+    assert_eq!((c.clock_gap_n, c.clock_gap_unknown), (0, 0));
+}
+
+#[test]
+fn health_clock_fields() {
+    let d = Tmp::new("ckhealth");
+    let mut c = make(&d.0, |_| {});
+    (
+        c.clock_gap_n,
+        c.clock_gap_sum,
+        c.clock_gap_max,
+        c.clock_missing,
+    ) = (2, 9, 7, 3);
+    let now = wall_s();
+    let h = c.write_health(now).unwrap();
+    let got: Value =
+        serde_json::from_str(&std::fs::read_to_string(d.0.join("health.json")).unwrap()).unwrap();
+    let keys: Vec<&str> = got
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(|s| s.as_str())
+        .collect();
+    let ck = [
+        "clock_gap_n",
+        "clock_gap_sum",
+        "clock_gap_max",
+        "clock_gap_unknown",
+        "clock_regress",
+        "clock_missing",
+        "clock_gap_pending",
+    ];
+    let i = keys.iter().position(|k| *k == "rest_errors").unwrap();
+    assert_eq!(&keys[i + 1..i + 8], &ck[..]);
+    assert_eq!(
+        (
+            got["clock_gap_n"].as_u64(),
+            got["clock_gap_sum"].as_u64(),
+            got["clock_gap_max"].as_u64(),
+            got["clock_missing"].as_u64()
+        ),
+        (Some(2), Some(9), Some(7), Some(3))
+    );
+    c.write_health(now + 1.0).unwrap();
+    assert_eq!(c.clock_gap_sum, 9);
+    assert_eq!(h.seq_gaps, 0);
+    c.shutdown(now + 2.0);
 }
