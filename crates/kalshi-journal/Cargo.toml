@@ -1,9 +1,17 @@
 [package]
 name = "kalshi-journal"
-description = "账本 sqlite,表结构对齐 scripts/live_execution.py 的 Journal(第二阶段)"
+description = "Kalshi 账本 sqlite:表、列、文本格式与 scripts/kalshi_runner.py 的 Ledger 逐列一致"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+chrono.workspace = true
+kalshi-core = { path = "../kalshi-core" }
+rusqlite.workspace = true
+serde_json.workspace = true
+
+[[bin]]
+name = "journal-parity"
+path = "src/bin/journal_parity.rs"

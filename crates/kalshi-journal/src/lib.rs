@@ -1,20 +1,685 @@
-pub const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS orders(intent TEXT PRIMARY KEY, market TEXT NOT NULL, token TEXT NOT NULL,
-  created REAL NOT NULL, day TEXT NOT NULL, status TEXT NOT NULL, order_id TEXT UNIQUE,
-  quantity TEXT NOT NULL, price TEXT NOT NULL, cap TEXT NOT NULL, matched TEXT NOT NULL DEFAULT '0',
-  charge TEXT NOT NULL, decision TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY, at REAL NOT NULL, intent TEXT, kind TEXT NOT NULL, data TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS trades(id TEXT NOT NULL,order_id TEXT NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(id,order_id));
-CREATE TABLE IF NOT EXISTS execution_tape(
-  intent TEXT NOT NULL,stage TEXT NOT NULL,at REAL NOT NULL,levels TEXT,details TEXT NOT NULL,
-  PRIMARY KEY(intent,stage));";
+pub mod pyjson;
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn schema_has_tables() {
-        for t in ["meta(", "orders(", "events(", "trades(", "execution_tape("] {
-            assert!(super::SCHEMA.contains(t));
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use kalshi_core::pyfmt::{py_float_repr, py_round_n};
+use rusqlite::types::ValueRef;
+use rusqlite::{params, Connection, OptionalExtension, Params, Row};
+use serde_json::{Map, Value};
+
+pub use pyjson::py_json_dumps;
+
+pub const ACTIVE: [&str; 4] = ["PREPARING", "SUBMITTING", "UNKNOWN", "OPEN"];
+
+pub const META_HALT: &str = "halt";
+pub const META_MODE: &str = "mode";
+pub const META_FINGERPRINT: &str = "fingerprint";
+
+const BEIJING: i64 = 8 * 3600;
+
+pub const SCHEMA: &str = r#"
+        CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS orders(intent TEXT PRIMARY KEY, market TEXT NOT NULL, token TEXT NOT NULL,
+          created REAL NOT NULL, day TEXT NOT NULL, status TEXT NOT NULL, order_id TEXT UNIQUE,
+          quantity TEXT NOT NULL, price TEXT NOT NULL, cap TEXT NOT NULL, matched TEXT NOT NULL DEFAULT '0',
+          charge TEXT NOT NULL, decision TEXT NOT NULL,
+          tier TEXT, outcome TEXT, action TEXT, avg_price TEXT, fee TEXT DEFAULT '0', mode TEXT);
+        CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY, at REAL NOT NULL, intent TEXT, kind TEXT NOT NULL, data TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS fills(trade_id TEXT PRIMARY KEY, order_id TEXT, payload TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS shadow_legs(market TEXT NOT NULL, tier TEXT NOT NULL, side TEXT, at REAL,
+          shares TEXT, matched TEXT, price TEXT, fee TEXT, facts TEXT, result TEXT, pnl TEXT, PRIMARY KEY(market, tier));
+        CREATE TABLE IF NOT EXISTS settlements(market TEXT PRIMARY KEY, close_ts REAL, day TEXT, result TEXT,
+          expiration_value TEXT, pnl TEXT, source TEXT, at REAL);
+        "#;
+
+#[derive(Debug)]
+pub enum JournalError {
+    FingerprintMismatch {
+        path: PathBuf,
+        stored: String,
+        current: String,
+    },
+    BadInput(String),
+    Sqlite(rusqlite::Error),
+    Io(std::io::Error),
+}
+
+impl fmt::Display for JournalError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            JournalError::FingerprintMismatch {
+                path,
+                stored,
+                current,
+            } => write!(
+                f,
+                "[拒跑] 账本 {} 的配置指纹 {stored} != 当前 {current},换新账本",
+                path.display()
+            ),
+            JournalError::BadInput(m) => write!(f, "账本输入不合法: {m}"),
+            JournalError::Sqlite(e) => write!(f, "sqlite: {e}"),
+            JournalError::Io(e) => write!(f, "io: {e}"),
         }
     }
 }
+
+impl std::error::Error for JournalError {}
+
+impl From<rusqlite::Error> for JournalError {
+    fn from(e: rusqlite::Error) -> Self {
+        JournalError::Sqlite(e)
+    }
+}
+
+impl From<std::io::Error> for JournalError {
+    fn from(e: std::io::Error) -> Self {
+        JournalError::Io(e)
+    }
+}
+
+pub type Result<T> = std::result::Result<T, JournalError>;
+
+pub fn py_str(v: &Value) -> String {
+    match v {
+        Value::Null => "None".into(),
+        Value::Bool(true) => "True".into(),
+        Value::Bool(false) => "False".into(),
+        Value::Number(n) => {
+            if n.is_f64() {
+                py_float_repr(n.as_f64().unwrap_or(0.0))
+            } else {
+                n.to_string()
+            }
+        }
+        Value::String(s) => s.clone(),
+        other => py_json_dumps(other),
+    }
+}
+
+pub fn beijing_day(ts: f64) -> String {
+    let secs = ts.floor() as i64 + BEIJING;
+    chrono::DateTime::from_timestamp(secs, 0)
+        .map(|d| d.format("%Y-%m-%d").to_string())
+        .unwrap_or_default()
+}
+
+pub fn fee_per_share(price: f64) -> f64 {
+    0.07 * price * (1.0 - price)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OrderField {
+    OrderId,
+    Matched,
+    AvgPrice,
+    Fee,
+    Charge,
+}
+
+impl OrderField {
+    pub fn column(self) -> &'static str {
+        match self {
+            OrderField::OrderId => "order_id",
+            OrderField::Matched => "matched",
+            OrderField::AvgPrice => "avg_price",
+            OrderField::Fee => "fee",
+            OrderField::Charge => "charge",
+        }
+    }
+
+    pub fn from_column(s: &str) -> Option<Self> {
+        Some(match s {
+            "order_id" => OrderField::OrderId,
+            "matched" => OrderField::Matched,
+            "avg_price" => OrderField::AvgPrice,
+            "fee" => OrderField::Fee,
+            "charge" => OrderField::Charge,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct OrderRow {
+    pub intent: String,
+    pub market: String,
+    pub token: String,
+    pub created: f64,
+    pub day: String,
+    pub status: String,
+    pub order_id: Option<String>,
+    pub quantity: String,
+    pub price: String,
+    pub cap: String,
+    pub matched: Option<String>,
+    pub charge: Option<String>,
+    pub decision: String,
+    pub tier: Option<String>,
+    pub outcome: Option<String>,
+    pub action: Option<String>,
+    pub avg_price: Option<String>,
+    pub fee: Option<String>,
+    pub mode: Option<String>,
+}
+
+impl OrderRow {
+    pub fn is_active(&self) -> bool {
+        ACTIVE.contains(&self.status.as_str())
+    }
+
+    pub fn matched_f64(&self) -> f64 {
+        match self.matched.as_deref() {
+            None | Some("") => 0.0,
+            Some(s) => s.parse().unwrap_or(0.0),
+        }
+    }
+
+    pub fn decision_json(&self) -> Result<Value> {
+        serde_json::from_str(&self.decision)
+            .map_err(|e| JournalError::BadInput(format!("decision 不是 JSON: {e}")))
+    }
+
+    fn from_row(r: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(OrderRow {
+            intent: text(r, "intent")?.unwrap_or_default(),
+            market: text(r, "market")?.unwrap_or_default(),
+            token: text(r, "token")?.unwrap_or_default(),
+            created: real(r, "created")?.unwrap_or(0.0),
+            day: text(r, "day")?.unwrap_or_default(),
+            status: text(r, "status")?.unwrap_or_default(),
+            order_id: text(r, "order_id")?,
+            quantity: text(r, "quantity")?.unwrap_or_default(),
+            price: text(r, "price")?.unwrap_or_default(),
+            cap: text(r, "cap")?.unwrap_or_default(),
+            matched: text(r, "matched")?,
+            charge: text(r, "charge")?,
+            decision: text(r, "decision")?.unwrap_or_default(),
+            tier: text(r, "tier")?,
+            outcome: text(r, "outcome")?,
+            action: text(r, "action")?,
+            avg_price: text(r, "avg_price")?,
+            fee: text(r, "fee")?,
+            mode: text(r, "mode")?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SettlementRow {
+    pub market: String,
+    pub close_ts: Option<f64>,
+    pub day: Option<String>,
+    pub result: Option<String>,
+    pub expiration_value: Option<String>,
+    pub pnl: Option<String>,
+    pub source: Option<String>,
+    pub at: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct EventRow {
+    pub seq: i64,
+    pub at: f64,
+    pub intent: Option<String>,
+    pub kind: String,
+    pub data: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RestoreView {
+    pub unsettled: Vec<OrderRow>,
+    pub active: Vec<OrderRow>,
+    pub filled: Vec<OrderRow>,
+}
+
+type Clock = Box<dyn Fn() -> f64 + Send>;
+
+fn wall_clock() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+pub struct Ledger {
+    db: Connection,
+    path: PathBuf,
+    clock: Clock,
+}
+
+impl Ledger {
+    pub fn open(path: impl AsRef<Path>, fingerprint: &str, mode: &str) -> Result<Self> {
+        let path = path.as_ref().to_path_buf();
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        let db = Connection::open(&path)?;
+        let _: String = db.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
+        db.execute_batch(SCHEMA)?;
+        let me = Ledger {
+            db,
+            path,
+            clock: Box::new(wall_clock),
+        };
+        if let Some(old) = me.meta(META_FINGERPRINT)? {
+            if !old.is_empty() && old != fingerprint {
+                let path = me.path.clone();
+                drop(me);
+                return Err(JournalError::FingerprintMismatch {
+                    path,
+                    stored: old,
+                    current: fingerprint.to_string(),
+                });
+            }
+        }
+        me.set_meta(META_FINGERPRINT, fingerprint, true)?;
+        me.set_meta(META_MODE, mode, true)?;
+        Ok(me)
+    }
+
+    pub fn set_clock(&mut self, clock: impl Fn() -> f64 + Send + 'static) {
+        self.clock = Box::new(clock);
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn conn(&self) -> &Connection {
+        &self.db
+    }
+
+    fn now(&self) -> f64 {
+        (self.clock)()
+    }
+
+    // ---------------- meta
+
+    pub fn meta(&self, k: &str) -> Result<Option<String>> {
+        Ok(self
+            .db
+            .query_row("SELECT v FROM meta WHERE k=?", [k], |r| text_at(r, 0))
+            .optional()?
+            .flatten())
+    }
+
+    pub fn set_meta(&self, k: &str, v: &str, only_new: bool) -> Result<()> {
+        let verb = if only_new {
+            "INSERT OR IGNORE"
+        } else {
+            "INSERT OR REPLACE"
+        };
+        self.db
+            .execute(&format!("{verb} INTO meta VALUES(?,?)"), params![k, v])?;
+        Ok(())
+    }
+
+    pub fn del_meta(&self, k: &str) -> Result<()> {
+        self.db.execute("DELETE FROM meta WHERE k=?", [k])?;
+        Ok(())
+    }
+
+    pub fn halt(&self) -> Result<Option<String>> {
+        self.meta(META_HALT)
+    }
+
+    pub fn is_halted(&self) -> Result<bool> {
+        Ok(self.halt()?.is_some_and(|s| !s.is_empty()))
+    }
+
+    pub fn set_halt(&self, reason: &str) -> Result<()> {
+        self.set_meta(META_HALT, reason, false)
+    }
+
+    pub fn latch_halt(&self, reason: &str) -> Result<bool> {
+        if self.is_halted()? {
+            return Ok(false);
+        }
+        self.set_halt(reason)?;
+        Ok(true)
+    }
+
+    pub fn clear_halt(&self) -> Result<()> {
+        self.del_meta(META_HALT)
+    }
+
+    pub fn mode(&self) -> Result<Option<String>> {
+        self.meta(META_MODE)
+    }
+
+    pub fn fingerprint(&self) -> Result<Option<String>> {
+        self.meta(META_FINGERPRINT)
+    }
+
+    // ---------------- events
+
+    pub fn event(
+        &self,
+        intent: Option<&str>,
+        kind: &str,
+        data: &Value,
+        at: Option<f64>,
+    ) -> Result<()> {
+        let at = at.unwrap_or_else(|| self.now());
+        self.db.execute(
+            "INSERT INTO events(at,intent,kind,data) VALUES(?,?,?,?)",
+            params![at, intent, kind, py_json_dumps(data)],
+        )?;
+        Ok(())
+    }
+
+    // ---------------- orders
+
+    pub fn insert_order(&self, it: &Map<String, Value>, mode: &str) -> Result<()> {
+        let intent = req_str(it, "intent")?;
+        let ticker = req_str(it, "ticker")?;
+        let side = req_str(it, "side")?;
+        let tier = req_str(it, "tier")?;
+        let action = req_str(it, "action")?;
+        let ts = req_num(it, "ts")?;
+        let shares = req_num(it, "shares")?;
+        let limit = req_num(it, "limit")?;
+        let cap = shares * (limit + fee_per_share(limit));
+        let cap_s = py_float_repr(py_round_n(cap, 4));
+        let token = format!("{ticker}{}", if side == "Up" { ":yes" } else { ":no" });
+        self.db.execute(
+            "INSERT INTO orders(intent,market,token,created,day,status,quantity,price,cap,matched,charge,\
+             decision,tier,outcome,action,mode) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            params![
+                intent,
+                ticker,
+                token,
+                ts,
+                beijing_day(ts),
+                "PREPARING",
+                py_str(&it["shares"]),
+                py_str(&it["limit"]),
+                cap_s,
+                "0",
+                cap_s,
+                py_json_dumps(&Value::Object(it.clone())),
+                tier,
+                side,
+                action,
+                mode,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_order(
+        &self,
+        intent: &str,
+        status: &str,
+        fields: &[(OrderField, Value)],
+    ) -> Result<()> {
+        for (i, (f, _)) in fields.iter().enumerate() {
+            if fields[..i].iter().any(|(g, _)| g == f) {
+                return Err(JournalError::BadInput(format!(
+                    "update_order 字段重复: {}",
+                    f.column()
+                )));
+            }
+        }
+        let sets: String = fields
+            .iter()
+            .map(|(f, _)| format!(",{}=?", f.column()))
+            .collect();
+        let mut vals: Vec<Option<String>> = Vec::with_capacity(fields.len() + 2);
+        vals.push(Some(status.to_string()));
+        for (_, v) in fields {
+            vals.push(if v.is_null() { None } else { Some(py_str(v)) });
+        }
+        vals.push(Some(intent.to_string()));
+        let mut data = Map::new();
+        for (f, v) in fields {
+            data.insert(f.column().to_string(), Value::String(py_str(v)));
+        }
+        let at = self.now();
+        let tx = self.db.unchecked_transaction()?;
+        tx.execute(
+            &format!("UPDATE orders SET status=?{sets} WHERE intent=?"),
+            rusqlite::params_from_iter(vals.iter()),
+        )?;
+        tx.execute(
+            "INSERT INTO events(at,intent,kind,data) VALUES(?,?,?,?)",
+            params![at, intent, status, py_json_dumps(&Value::Object(data))],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn rows(&self) -> Result<Vec<OrderRow>> {
+        self.rows_where("1=1", [])
+    }
+
+    pub fn rows_where<P: Params>(&self, where_sql: &str, args: P) -> Result<Vec<OrderRow>> {
+        let mut st = self.db.prepare(&format!(
+            "SELECT * FROM orders WHERE {where_sql} ORDER BY created,intent"
+        ))?;
+        let rows = st
+            .query_map(args, OrderRow::from_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn rows_with_status(&self, statuses: &[&str]) -> Result<Vec<OrderRow>> {
+        if statuses.is_empty() {
+            return Ok(Vec::new());
+        }
+        let qs = vec!["?"; statuses.len()].join(",");
+        self.rows_where(
+            &format!("status IN ({qs})"),
+            rusqlite::params_from_iter(statuses.iter()),
+        )
+    }
+
+    pub fn active_rows(&self) -> Result<Vec<OrderRow>> {
+        self.rows_with_status(&ACTIVE)
+    }
+
+    pub fn restore_view(&self) -> Result<RestoreView> {
+        let settled = self.settled()?;
+        let mut v = RestoreView::default();
+        for r in self.rows()? {
+            if settled.iter().any(|s| s.market == r.market) {
+                continue;
+            }
+            if r.is_active() {
+                v.active.push(r.clone());
+            }
+            if r.matched_f64() > 0.0 {
+                v.filled.push(r.clone());
+            }
+            v.unsettled.push(r);
+        }
+        Ok(v)
+    }
+
+    // ---------------- fills
+
+    pub fn add_fill(&self, trade_id: &str, order_id: Option<&str>, payload: &Value) -> Result<()> {
+        self.db.execute(
+            "INSERT OR IGNORE INTO fills VALUES(?,?,?)",
+            params![trade_id, order_id, py_json_dumps(payload)],
+        )?;
+        Ok(())
+    }
+
+    // ---------------- settlements
+
+    pub fn settle(
+        &self,
+        market: &str,
+        close_ts: f64,
+        result: &str,
+        ev: &Value,
+        pnl: f64,
+        source: &str,
+    ) -> Result<()> {
+        let ev_s = if ev.is_null() { None } else { Some(py_str(ev)) };
+        self.db.execute(
+            "INSERT OR REPLACE INTO settlements VALUES(?,?,?,?,?,?,?,?)",
+            params![
+                market,
+                close_ts,
+                beijing_day(close_ts),
+                result,
+                ev_s,
+                py_float_repr(py_round_n(pnl, 6)),
+                source,
+                self.now(),
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn settled(&self) -> Result<Vec<SettlementRow>> {
+        let mut st = self.db.prepare("SELECT * FROM settlements")?;
+        let rows = st
+            .query_map([], |r| {
+                Ok(SettlementRow {
+                    market: text(r, "market")?.unwrap_or_default(),
+                    close_ts: real(r, "close_ts")?,
+                    day: text(r, "day")?,
+                    result: text(r, "result")?,
+                    expiration_value: text(r, "expiration_value")?,
+                    pnl: text(r, "pnl")?,
+                    source: text(r, "source")?,
+                    at: real(r, "at")?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn settlement(&self, market: &str) -> Result<Option<SettlementRow>> {
+        Ok(self.settled()?.into_iter().find(|s| s.market == market))
+    }
+
+    // ---------------- shadow legs
+
+    pub fn add_shadow_leg(&self, market: &str, tier: &str, leg: &Map<String, Value>) -> Result<()> {
+        for k in ["side", "at", "shares", "matched", "price", "fee"] {
+            if !leg.contains_key(k) {
+                return Err(JournalError::BadInput(format!("shadow leg 缺 {k}")));
+            }
+        }
+        let side: Option<String> = match &leg["side"] {
+            Value::Null => None,
+            v => Some(py_str(v)),
+        };
+        let at: Option<f64> = match &leg["at"] {
+            Value::Null => None,
+            v => Some(
+                v.as_f64()
+                    .ok_or_else(|| JournalError::BadInput("shadow leg at 不是数".into()))?,
+            ),
+        };
+        let price = if leg["price"].is_null() {
+            None
+        } else {
+            Some(py_str(&leg["price"]))
+        };
+        self.db.execute(
+            "INSERT OR IGNORE INTO shadow_legs(market,tier,side,at,shares,matched,price,fee,facts) \
+             VALUES(?,?,?,?,?,?,?,?,?)",
+            params![
+                market,
+                tier,
+                side,
+                at,
+                py_str(&leg["shares"]),
+                py_str(&leg["matched"]),
+                price,
+                py_str(&leg["fee"]),
+                py_json_dumps(&Value::Object(leg.clone())),
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn settle_shadow_leg(
+        &self,
+        market: &str,
+        tier: &str,
+        result: &str,
+        pnl: f64,
+    ) -> Result<()> {
+        self.db.execute(
+            "UPDATE shadow_legs SET result=?, pnl=? WHERE market=? AND tier=?",
+            params![result, py_float_repr(py_round_n(pnl, 6)), market, tier],
+        )?;
+        Ok(())
+    }
+
+    // ---------------- reads used by tests / reconcile
+
+    pub fn events(&self) -> Result<Vec<EventRow>> {
+        let mut st = self
+            .db
+            .prepare("SELECT seq,at,intent,kind,data FROM events ORDER BY seq")?;
+        let rows = st
+            .query_map([], |r| {
+                Ok(EventRow {
+                    seq: r.get(0)?,
+                    at: real_at(r, 1)?.unwrap_or(0.0),
+                    intent: text_at(r, 2)?,
+                    kind: text_at(r, 3)?.unwrap_or_default(),
+                    data: text_at(r, 4)?.unwrap_or_default(),
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn close(self) -> Result<()> {
+        self.db.close().map_err(|(_, e)| JournalError::Sqlite(e))
+    }
+}
+
+fn req_str<'a>(it: &'a Map<String, Value>, k: &str) -> Result<&'a str> {
+    it.get(k)
+        .and_then(Value::as_str)
+        .ok_or_else(|| JournalError::BadInput(format!("下单意图缺字符串字段 {k}")))
+}
+
+fn req_num(it: &Map<String, Value>, k: &str) -> Result<f64> {
+    it.get(k)
+        .and_then(Value::as_f64)
+        .ok_or_else(|| JournalError::BadInput(format!("下单意图缺数值字段 {k}")))
+}
+
+fn text_at(r: &Row<'_>, i: usize) -> rusqlite::Result<Option<String>> {
+    Ok(match r.get_ref(i)? {
+        ValueRef::Null => None,
+        ValueRef::Text(t) => Some(String::from_utf8_lossy(t).into_owned()),
+        ValueRef::Integer(n) => Some(n.to_string()),
+        ValueRef::Real(x) => Some(py_float_repr(x)),
+        ValueRef::Blob(b) => Some(String::from_utf8_lossy(b).into_owned()),
+    })
+}
+
+fn text(r: &Row<'_>, col: &str) -> rusqlite::Result<Option<String>> {
+    text_at(r, r.as_ref().column_index(col)?)
+}
+
+fn real_at(r: &Row<'_>, i: usize) -> rusqlite::Result<Option<f64>> {
+    Ok(match r.get_ref(i)? {
+        ValueRef::Null => None,
+        ValueRef::Integer(n) => Some(n as f64),
+        ValueRef::Real(x) => Some(x),
+        ValueRef::Text(t) => std::str::from_utf8(t).ok().and_then(|s| s.parse().ok()),
+        ValueRef::Blob(_) => None,
+    })
+}
+
+fn real(r: &Row<'_>, col: &str) -> rusqlite::Result<Option<f64>> {
+    real_at(r, r.as_ref().column_index(col)?)
+}
+
+#[cfg(test)]
+mod tests;
