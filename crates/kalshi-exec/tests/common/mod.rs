@@ -44,6 +44,7 @@ pub fn cfg() -> ExecConfig {
     ExecConfig {
         post_timeout: Duration::from_millis(300),
         get_timeout: Duration::from_secs(3),
+        decision_max_age_s: 1e9,
         ..ExecConfig::default()
     }
 }
@@ -93,6 +94,21 @@ impl H {
 
     pub fn exec(&self) -> Executor {
         self.exec_with(cfg())
+    }
+
+    pub async fn ready_with(&self, c: ExecConfig) -> Executor {
+        let mut e = self.exec_with(c);
+        e.recover().await.unwrap();
+        e
+    }
+
+    pub async fn ready(&self) -> Executor {
+        self.ready_with(cfg()).await
+    }
+
+    pub fn mono(&self) -> f64 {
+        use kalshi_exec::Clock;
+        self.clock.mono()
     }
 }
 

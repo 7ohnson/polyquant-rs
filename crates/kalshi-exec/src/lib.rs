@@ -8,8 +8,8 @@ pub mod req;
 pub use api::{Api, CallError};
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use exec::{
-    Counters, ExecConfig, ExecError, ExecHooks, Executor, NoHooks, RecoverReport, RejectClass,
-    Settled, SubmitOutcome, TickReport,
+    exchange_cash_flow, CashFlow, Counters, ExecConfig, ExecError, ExecHooks, Executor,
+    ManualResolution, NoHooks, RecoverReport, RejectClass, Settled, SubmitOutcome, TickReport,
 };
 pub use parse::{Ack, Balance};
 pub use req::{client_order_id, order_body, Action, InvalidReq, OrderReq, Side};

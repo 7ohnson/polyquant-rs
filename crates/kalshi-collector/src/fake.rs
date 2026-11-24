@@ -545,6 +545,7 @@ pub enum OrderScript {
     HalfResponse { executed: bool },
     AckMismatch { ack_fill: f64 },
     Resting,
+    FillThen { code: u16, body: String },
     Raw { code: u16, body: String },
 }
 
@@ -601,6 +602,11 @@ pub struct ExState {
     pub raw_order_get: BTreeMap<String, String>,
     pub raw_list_orders: BTreeMap<String, String>,
     pub raw_market: BTreeMap<String, std::collections::VecDeque<String>>,
+    pub delete_5xx: u32,
+    pub get_hold: u32,
+    pub get_hold_for: Duration,
+    pub dup_reject_only_open: bool,
+    pub extra_fills: Vec<Value>,
 }
 
 #[derive(Default)]
@@ -787,6 +793,7 @@ impl FakeExchange {
             || sub == "/portfolio/orders"
             || sub.starts_with("/portfolio/orders/")
             || sub == "/portfolio/balance"
+            || sub == "/portfolio/fills"
             || (sub.starts_with("/markets/")
                 && self.with(|s| {
                     let t = &sub["/markets/".len()..];
@@ -807,6 +814,17 @@ impl FakeExchange {
             return full(401, err_body("authentication_error", "bad auth headers"));
         }
         if method == "GET" {
+            let hold = self.with(|s| {
+                if s.get_hold > 0 {
+                    s.get_hold -= 1;
+                    Some(s.get_hold_for)
+                } else {
+                    None
+                }
+            });
+            if let Some(hold) = hold {
+                return ExReply::Silent { hold };
+            }
             if let Some(ra) = self.with(|s| s.get_429.pop_front()) {
                 return ExReply::Full {
                     code: 429,
@@ -848,6 +866,27 @@ impl FakeExchange {
                 });
                 full(200, json!({"orders": list, "cursor": ""}).to_string())
             }
+            ("GET", "/portfolio/fills") => {
+                let ticker = q.get("ticker").copied().unwrap_or("");
+                let list: Vec<Value> = self.with(|st| {
+                    let mut out: Vec<Value> = st
+                        .orders
+                        .iter()
+                        .filter(|o| o.ticker == ticker && o.fill_c > 0)
+                        .map(|o| {
+                            json!({"fill_id": format!("fill-{}", o.order_id), "trade_id": format!("tr-{}", o.order_id),
+                                   "order_id": o.order_id, "ticker": o.ticker, "market_ticker": o.ticker,
+                                   "outcome_side": if o.book_side == "bid" { "yes" } else { "no" },
+                                   "book_side": o.book_side, "count_fp": cnt(o.fill_c),
+                                   "yes_price_dollars": px4(o.yes_bp), "no_price_dollars": px4(10_000 - o.yes_bp),
+                                   "is_taker": true, "fee_cost": usd(o.fee_u), "exchange_index": 0})
+                        })
+                        .collect();
+                    out.extend(st.extra_fills.iter().filter(|f| f["ticker"] == ticker).cloned());
+                    out
+                });
+                full(200, json!({"fills": list, "cursor": ""}).to_string())
+            }
             ("GET", _) if sub.starts_with("/portfolio/orders/") => {
                 let id = &sub["/portfolio/orders/".len()..];
                 if let Some(raw) = self.with(|st| st.raw_order_get.get(id).cloned()) {
@@ -874,6 +913,16 @@ impl FakeExchange {
             ("DELETE", _) if sub.starts_with("/portfolio/events/orders/") => {
                 let id = &sub["/portfolio/events/orders/".len()..];
                 let tk = q.get("market_ticker").copied().unwrap_or("");
+                if self.with(|st| {
+                    if st.delete_5xx > 0 {
+                        st.delete_5xx -= 1;
+                        true
+                    } else {
+                        false
+                    }
+                }) {
+                    return full(500, err_body("internal_server_error", "cancel failed"));
+                }
                 let r = self.with(|st| {
                     let o = st
                         .orders
@@ -955,7 +1004,13 @@ impl FakeExchange {
             *n += 1;
             if *n > 1 {
                 st.duplicate_arrivals += 1;
-                return Some(OrderScript::RejectDuplicate);
+                let open = st
+                    .orders
+                    .iter()
+                    .any(|o| o.client_order_id == cid && o.status == "resting");
+                if !st.dup_reject_only_open || open {
+                    return Some(OrderScript::RejectDuplicate);
+                }
             }
             st.scripts
                 .pop_front()
@@ -973,6 +1028,7 @@ impl FakeExchange {
         let bid = side == "bid";
         let plan = match &script {
             OrderScript::Fill
+            | OrderScript::FillThen { .. }
             | OrderScript::Timeout { executed: true, .. }
             | OrderScript::HalfResponse { executed: true } => Some((c, bp, None, false)),
             OrderScript::FillAt { yes_price } => {
@@ -1064,23 +1120,19 @@ impl FakeExchange {
             };
             st.orders.push(o);
             let shown = ack_override.unwrap_or(got);
-            let mut v = if got > 0 {
-                let per = fee as f64 / 1e6 / (got as f64 / 100.0);
-                json!({"average_fee_paid": format!("{per:.4}"), "average_fill_price": px4(fill_bp),
+            let v = if got > 0 {
+                let per_bp = fee / got;
+                json!({"average_fee_paid": px4(per_bp), "average_fill_price": px4(fill_bp),
                        "client_order_id": cid, "fill_count": cnt(shown), "order_id": order_id,
                        "remaining_count": cnt(remaining), "ts_ms": 1_795_155_251_021i64})
             } else {
                 json!({"client_order_id": cid, "fill_count": cnt(shown), "order_id": order_id,
                        "remaining_count": cnt(remaining), "ts_ms": 1_795_155_251_021i64})
             };
-            if rest {
-                if let Some(m) = v.as_object_mut() {
-                    m.insert("status".into(), json!("resting"));
-                }
-            }
             v.to_string()
         });
         match script {
+            OrderScript::FillThen { code, body } => full(code, body),
             OrderScript::Timeout { hold, .. } => ExReply::Silent { hold },
             OrderScript::HalfResponse { .. } => ExReply::Half {
                 code: 201,
@@ -1101,6 +1153,7 @@ mod exchange_tests {
         assert_eq!(usd(taker_fee_u(5000, 7700)), "0.619900");
         assert_eq!(usd(taker_fee_u(5000, 2400)), "0.638400");
         assert_eq!(cnt(237), "2.37");
+        assert_eq!(px4(taker_fee_u(5000, 2400) / 5000), "0.0127");
         assert_eq!(fixed("0.4300", 10_000), Some(4300));
         assert_eq!(fixed("0.43001", 10_000), None);
     }

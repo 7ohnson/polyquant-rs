@@ -1,13 +1,15 @@
 use crate::api::{trunc, Api, CallError};
 use crate::clock::Clock;
 use crate::limiter::RateLimiter;
-use crate::parse::{order_view, parse_create, py_float, py_float_or0, Balance};
+use crate::parse::{
+    order_view, parse_create, py_float, py_float_or0, side_price, yes_avg_from_cost, Balance,
+};
 use crate::req::{book_side, client_order_id, Action, InvalidReq, OrderReq, Side};
 use kalshi_core::pyfmt::py_round_n;
 use kalshi_core::rest::Rest;
 use kalshi_journal::{py_str, JournalError, Ledger, OrderRow, OrderSet, OrderStatus, PyNum};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -21,6 +23,7 @@ pub struct ExecConfig {
     pub reconcile_delay_s: f64,
     pub unknown_halt_s: f64,
     pub unknown_poll_s: f64,
+    pub unknown_auto_absent: bool,
     pub unknown_absent_confirm_s: f64,
     pub unknown_absent_min_checks: u32,
     pub list_max_pages: usize,
@@ -28,6 +31,8 @@ pub struct ExecConfig {
     pub settle_delay_s: f64,
     pub settle_max_per_poll: usize,
     pub shard_index: Option<i64>,
+    pub reconcile_retry_s: Vec<f64>,
+    pub decision_max_age_s: f64,
 }
 
 impl Default for ExecConfig {
@@ -39,6 +44,7 @@ impl Default for ExecConfig {
             reconcile_delay_s: 1.0,
             unknown_halt_s: 60.0,
             unknown_poll_s: 2.0,
+            unknown_auto_absent: false,
             unknown_absent_confirm_s: 30.0,
             unknown_absent_min_checks: 2,
             list_max_pages: 5,
@@ -46,6 +52,8 @@ impl Default for ExecConfig {
             settle_delay_s: 3.0,
             settle_max_per_poll: 6,
             shard_index: None,
+            reconcile_retry_s: vec![2.0, 5.0, 15.0],
+            decision_max_age_s: 5.0,
         }
     }
 }
@@ -102,6 +110,9 @@ pub enum ExecError {
     AlreadySent(String),
     Journal(JournalError),
     Config(String),
+    NotRecovered,
+    Stale(String),
+    Operator(String),
 }
 
 impl std::fmt::Display for ExecError {
@@ -112,6 +123,9 @@ impl std::fmt::Display for ExecError {
             ExecError::AlreadySent(i) => write!(f, "意图号 {i} 本进程已发过,不再发"),
             ExecError::Journal(e) => write!(f, "账本: {e}"),
             ExecError::Config(m) => write!(f, "配置: {m}"),
+            ExecError::NotRecovered => write!(f, "还没调 recover(),不下单"),
+            ExecError::Stale(m) => write!(f, "过期,不下单: {m}"),
+            ExecError::Operator(m) => write!(f, "操作员入口: {m}"),
         }
     }
 }
@@ -141,6 +155,42 @@ struct Unknown {
     last_check: Option<f64>,
     absent_checks: u32,
     failed_once: bool,
+    open: bool,
+    cancel_failed_once: bool,
+    absent_unconfirmed_once: bool,
+}
+
+#[derive(Debug, Clone)]
+struct Rec {
+    due: f64,
+    intent: String,
+    oid: String,
+    tried: usize,
+}
+
+enum Step {
+    Done,
+    Pending,
+    Deferred,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ManualResolution {
+    NotPlaced,
+    Executed {
+        matched: f64,
+        avg_price: f64,
+        fee: f64,
+        order_id: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CashFlow {
+    pub trades: f64,
+    pub payouts: f64,
+    pub total: f64,
+    pub estimated: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -175,12 +225,13 @@ pub struct Executor {
     clock: Arc<dyn Clock>,
     cfg: ExecConfig,
     hooks: Box<dyn ExecHooks>,
-    reconciles: Vec<(f64, String, String)>,
+    reconciles: Vec<Rec>,
     unknowns: BTreeMap<String, Unknown>,
     markets: BTreeMap<String, f64>,
     settled_local: HashSet<String>,
     sent: HashSet<String>,
     counters: Counters,
+    recovered: bool,
 }
 
 impl Executor {
@@ -208,6 +259,7 @@ impl Executor {
             settled_local: HashSet::new(),
             sent: HashSet::new(),
             counters: Counters::default(),
+            recovered: false,
         })
     }
 
@@ -223,8 +275,8 @@ impl Executor {
         self.ledger
     }
 
-    pub fn api(&self) -> &Api {
-        &self.api
+    pub fn limiter(&self) -> RateLimiter {
+        self.api.limiter()
     }
 
     pub fn counters(&self) -> &Counters {
@@ -305,6 +357,10 @@ impl Executor {
     }
 
     fn track_unknown(&mut self, intent: &str, ticker: &str, order_id: Option<String>) {
+        self.track(intent, ticker, order_id, false);
+    }
+
+    fn track(&mut self, intent: &str, ticker: &str, order_id: Option<String>, open: bool) {
         let since = self.clock.mono();
         self.unknowns.insert(
             intent.to_string(),
@@ -316,8 +372,28 @@ impl Executor {
                 last_check: None,
                 absent_checks: 0,
                 failed_once: false,
+                open,
+                cancel_failed_once: false,
+                absent_unconfirmed_once: false,
             },
         );
+    }
+
+    fn after_journal_error(&mut self, req: &OrderReq, cid: &str, err: &str) {
+        if !self.unknowns.contains_key(&req.intent) {
+            self.track_unknown(&req.intent, &req.ticker, None);
+        }
+        let _ = self
+            .ledger
+            .update_order(&req.intent, OrderStatus::Unknown, &[]);
+        let _ = self.event(
+            Some(&req.intent),
+            "journal_error_after_send",
+            json!({"error": trunc(err, 200), "client_id": cid}),
+        );
+        if let Ok(true) = self.ledger.latch_halt("journal_error") {
+            let _ = self.event(None, "halt", json!({"code": "journal_error"}));
+        }
     }
 
     pub async fn submit(&mut self, req: OrderReq) -> Result<SubmitOutcome> {
@@ -348,7 +424,12 @@ impl Executor {
             futures_util::future::join_all(futs).await
         };
         for ((i, req, p), (r, ms)) in prepared.into_iter().zip(outs) {
-            results[i] = Some(self.finish(&req, &p.cid, r, ms));
+            let out = self.finish(&req, &p.cid, r, ms).await;
+            if let Err(ExecError::Journal(e)) = &out {
+                let msg = e.to_string();
+                self.after_journal_error(&req, &p.cid, &msg);
+            }
+            results[i] = Some(out);
         }
         results
             .into_iter()
@@ -357,9 +438,28 @@ impl Executor {
     }
 
     fn prepare(&mut self, req: &OrderReq) -> Result<Prepared> {
+        if !self.recovered {
+            return Err(ExecError::NotRecovered);
+        }
         req.validate()?;
         if let Some(h) = self.ledger.halt()?.filter(|h| !h.is_empty()) {
             return Err(ExecError::Halted(h));
+        }
+        let now = self.clock.wall();
+        let stale = if now >= req.close_ts {
+            Some(("market_closed", now - req.close_ts))
+        } else if now - req.ts > self.cfg.decision_max_age_s {
+            Some(("decision_stale", now - req.ts))
+        } else {
+            None
+        };
+        if let Some((reason, by)) = stale {
+            self.event(
+                Some(&req.intent),
+                "submit_refused",
+                json!({"reason": reason, "ticker": req.ticker, "late_s": py_round_n(by, 3)}),
+            )?;
+            return Err(ExecError::Stale(format!("{reason}(晚 {by:.3} s)")));
         }
         if self.sent.contains(&req.intent) {
             return Err(ExecError::AlreadySent(req.intent.clone()));
@@ -376,7 +476,7 @@ impl Executor {
         })
     }
 
-    fn finish(
+    async fn finish(
         &mut self,
         req: &OrderReq,
         cid: &str,
@@ -384,7 +484,7 @@ impl Executor {
         ack_ms: f64,
     ) -> Result<SubmitOutcome> {
         match r {
-            Ok(resp) => self.on_ack(req, cid, resp, ack_ms),
+            Ok(resp) => self.on_ack(req, cid, resp, ack_ms).await,
             Err(CallError::Http { code, text }) => self.on_http_error(req, cid, code, &text),
             Err(e) if e.not_sent() => {
                 self.event(
@@ -422,7 +522,7 @@ impl Executor {
         Ok(SubmitOutcome::Unknown)
     }
 
-    fn on_ack(
+    async fn on_ack(
         &mut self,
         req: &OrderReq,
         cid: &str,
@@ -431,6 +531,17 @@ impl Executor {
     ) -> Result<SubmitOutcome> {
         if !resp.is_object() {
             return self.on_unknown(req, cid, "BadResponse: 回执不是 JSON 对象", Some(&resp));
+        }
+        let oid_ok = matches!(resp.get("order_id"), Some(Value::String(s)) if !s.is_empty())
+            || matches!(resp.get("order_id"), Some(Value::Number(_)));
+        let fill_ok = !matches!(resp.get("fill_count"), None | Some(Value::Null));
+        if !oid_ok || !fill_ok {
+            return self.on_unknown(
+                req,
+                cid,
+                "BadResponse: 回执缺 order_id 或 fill_count",
+                Some(&resp),
+            );
         }
         let a = match parse_create(req.side, &resp) {
             Ok(a) => a,
@@ -448,8 +559,7 @@ impl Executor {
         let shares = req.shares.as_f64();
         let status = if a.matched >= shares - EPS {
             OrderStatus::Filled
-        } else if a.remaining > 0.0 && resp.get("status").and_then(Value::as_str) == Some("resting")
-        {
+        } else if a.remaining > 0.0 {
             OrderStatus::Open
         } else {
             OrderStatus::Cancelled
@@ -466,8 +576,16 @@ impl Executor {
         self.counters.unknown_streak = 0;
         if let Some(oid) = a.order_id.as_deref().filter(|s| !s.is_empty()) {
             let due = self.clock.mono() + self.cfg.reconcile_delay_s;
-            self.reconciles
-                .push((due, req.intent.clone(), oid.to_string()));
+            self.reconciles.push(Rec {
+                due,
+                intent: req.intent.clone(),
+                oid: oid.to_string(),
+                tried: 0,
+            });
+            if status == OrderStatus::Open {
+                self.track(&req.intent, &req.ticker, Some(oid.to_string()), true);
+                self.cancel_open(&req.intent, &req.ticker, oid).await?;
+            }
         }
         Ok(SubmitOutcome::Acked {
             status,
@@ -486,6 +604,9 @@ impl Executor {
         text: &str,
     ) -> Result<SubmitOutcome> {
         let err = trunc(&format!("HTTP {code}: {text}"), 300);
+        if code == 408 || code >= 500 {
+            return self.on_unknown(req, cid, &err, None);
+        }
         if is_duplicate_reject(code, text) {
             self.counters.duplicate_rejects += 1;
             self.counters.unknown_total += 1;
@@ -535,25 +656,39 @@ impl Executor {
         let now = self.clock.mono();
         let (due, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.reconciles)
             .into_iter()
-            .partition(|(t, _, _)| *t <= now);
+            .partition(|r| r.due <= now);
         self.reconciles = rest;
-        for (_, intent, oid) in due {
-            self.reconcile(&intent, &oid).await?;
-            rep.reconciled += 1;
-        }
-        let intents: Vec<String> = self.unknowns.keys().cloned().collect();
-        for intent in intents {
-            let now = self.clock.mono();
-            let Some(u) = self.unknowns.get(&intent) else {
-                continue;
-            };
-            if u.last_check
-                .is_some_and(|t| now - t < self.cfg.unknown_poll_s)
-            {
+        let mut deferred = false;
+        for rc in due {
+            if deferred {
+                self.reconciles.push(rc);
                 continue;
             }
-            if self.resolve(&intent).await? {
-                rep.resolved += 1;
+            match self.reconcile(&rc).await? {
+                Step::Deferred => {
+                    deferred = true;
+                    self.reconciles.push(rc);
+                }
+                _ => rep.reconciled += 1,
+            }
+        }
+        if !deferred {
+            let intents: Vec<String> = self.unknowns.keys().cloned().collect();
+            for intent in intents {
+                let now = self.clock.mono();
+                let Some(u) = self.unknowns.get(&intent) else {
+                    continue;
+                };
+                if u.last_check
+                    .is_some_and(|t| now - t < self.cfg.unknown_poll_s)
+                {
+                    continue;
+                }
+                match self.resolve(&intent).await? {
+                    Step::Done => rep.resolved += 1,
+                    Step::Pending => {}
+                    Step::Deferred => break,
+                }
             }
         }
         let now = self.clock.mono();
@@ -569,19 +704,42 @@ impl Executor {
         Ok(rep)
     }
 
-    async fn reconcile(&mut self, intent: &str, oid: &str) -> Result<()> {
-        match self.api.get_order(oid).await {
-            Err(e) => self.event(
-                Some(intent),
-                "reconcile_failed",
-                json!({"error": trunc(&e.to_string(), 200)}),
-            ),
+    async fn reconcile(&mut self, rc: &Rec) -> Result<Step> {
+        match self.api.get_order_w(&rc.oid, false).await {
+            Err(CallError::Deferred(_)) => Ok(Step::Deferred),
+            Err(e) => {
+                let attempt = rc.tried + 1;
+                self.event(
+                    Some(&rc.intent),
+                    "reconcile_failed",
+                    json!({"error": trunc(&e.to_string(), 200), "attempt": attempt}),
+                )?;
+                match self.cfg.reconcile_retry_s.get(rc.tried).copied() {
+                    Some(gap) if gap.is_finite() && gap >= 0.0 => {
+                        self.reconciles.push(Rec {
+                            due: self.clock.mono() + gap,
+                            intent: rc.intent.clone(),
+                            oid: rc.oid.clone(),
+                            tried: attempt,
+                        });
+                    }
+                    _ => {
+                        self.event(
+                            Some(&rc.intent),
+                            "reconcile_gave_up",
+                            json!({"order_id": rc.oid, "attempts": attempt}),
+                        )?;
+                    }
+                }
+                Ok(Step::Pending)
+            }
             Ok(o) => {
                 let o = match o.get("order") {
                     Some(x) => x.clone(),
                     None => o,
                 };
-                self.apply_reconcile(intent, &o)
+                self.apply_reconcile(&rc.intent, &o)?;
+                Ok(Step::Done)
             }
         }
     }
@@ -650,61 +808,163 @@ impl Executor {
         Ok(())
     }
 
-    async fn resolve(&mut self, intent: &str) -> Result<bool> {
+    async fn cancel_open(&mut self, intent: &str, ticker: &str, oid: &str) -> Result<()> {
+        match self.api.cancel(oid, ticker).await {
+            Ok(_) => self.event(Some(intent), "cancel_open", json!({"order_id": oid})),
+            Err(e) => {
+                let first = match self.unknowns.get_mut(intent) {
+                    Some(u) => !std::mem::replace(&mut u.cancel_failed_once, true),
+                    None => true,
+                };
+                if first {
+                    self.event(
+                        Some(intent),
+                        "cancel_open_failed",
+                        json!({"order_id": oid, "error": trunc(&e.to_string(), 200)}),
+                    )?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn lookup_failed(&mut self, intent: &str, cid: &str, e: &str) -> Result<()> {
+        let first = match self.unknowns.get_mut(intent) {
+            Some(u) => !std::mem::replace(&mut u.failed_once, true),
+            None => false,
+        };
+        if first {
+            self.event(
+                Some(intent),
+                "unknown_lookup_failed",
+                json!({"error": trunc(e, 200), "client_id": cid}),
+            )?;
+        }
+        Ok(())
+    }
+
+    async fn resolve(&mut self, intent: &str) -> Result<Step> {
         let Some(u) = self.unknowns.get(intent).cloned() else {
-            return Ok(false);
+            return Ok(Step::Pending);
         };
         let now = self.clock.mono();
         if let Some(e) = self.unknowns.get_mut(intent) {
             e.last_check = Some(now);
         }
         let found: std::result::Result<Option<Value>, CallError> = match u.order_id.as_deref() {
-            Some(oid) => match self.api.get_order(oid).await {
+            Some(oid) => match self.api.get_order_w(oid, false).await {
                 Ok(v) => Ok(Some(v.get("order").cloned().unwrap_or(v))),
-                Err(CallError::Http { code: 404, .. }) => Ok(None),
                 Err(e) => Err(e),
             },
             None => self.find_by_client_id(&u.ticker, &u.cid).await,
         };
         match found {
+            Err(CallError::Deferred(_)) => {
+                if let Some(e) = self.unknowns.get_mut(intent) {
+                    e.last_check = u.last_check;
+                }
+                Ok(Step::Deferred)
+            }
             Err(e) => {
-                if !u.failed_once {
-                    if let Some(x) = self.unknowns.get_mut(intent) {
-                        x.failed_once = true;
+                if matches!(e, CallError::Http { code: 404, .. }) {
+                    if let Some(r) = self.row(intent)? {
+                        if r.status_enum() == Some(OrderStatus::Open) {
+                            self.ledger
+                                .update_order(intent, OrderStatus::Unknown, &[])?;
+                        }
                     }
+                }
+                self.lookup_failed(intent, &u.cid, &e.to_string())?;
+                Ok(Step::Pending)
+            }
+            Ok(Some(o)) => self.resolve_with_order(intent, &u, &o).await,
+            Ok(None) => self.on_absent(intent, &u).await,
+        }
+    }
+
+    async fn on_absent(&mut self, intent: &str, u: &Unknown) -> Result<Step> {
+        let checks = u.absent_checks + 1;
+        if let Some(x) = self.unknowns.get_mut(intent) {
+            x.absent_checks = checks;
+        }
+        let waited = self.clock.mono() - u.since;
+        if !(self.cfg.unknown_auto_absent
+            && checks >= self.cfg.unknown_absent_min_checks
+            && waited >= self.cfg.unknown_absent_confirm_s)
+        {
+            return Ok(Step::Pending);
+        }
+        match self.fills_clear(&u.ticker).await {
+            Err(CallError::Deferred(_)) => Ok(Step::Deferred),
+            Err(e) => {
+                self.lookup_failed(intent, &u.cid, &e.to_string())?;
+                Ok(Step::Pending)
+            }
+            Ok(Some(foreign)) => {
+                let first = match self.unknowns.get_mut(intent) {
+                    Some(x) => !std::mem::replace(&mut x.absent_unconfirmed_once, true),
+                    None => false,
+                };
+                if first {
                     self.event(
                         Some(intent),
-                        "unknown_lookup_failed",
-                        json!({"error": trunc(&e.to_string(), 200), "client_id": u.cid}),
+                        "unknown_absent_unconfirmed",
+                        json!({"client_id": u.cid, "foreign_fill_order_id": foreign}),
                     )?;
                 }
-                Ok(false)
-            }
-            Ok(Some(o)) => {
-                self.resolve_with_order(intent, &u, &o)?;
-                Ok(true)
+                Ok(Step::Pending)
             }
             Ok(None) => {
-                let checks = u.absent_checks + 1;
-                if let Some(x) = self.unknowns.get_mut(intent) {
-                    x.absent_checks = checks;
-                }
-                let waited = self.clock.mono() - u.since;
-                if checks >= self.cfg.unknown_absent_min_checks
-                    && waited >= self.cfg.unknown_absent_confirm_s
-                {
-                    self.event(
-                        Some(intent),
-                        "unknown_not_found",
-                        json!({"client_id": u.cid, "checks": checks, "waited_s": py_round_n(waited, 3)}),
-                    )?;
-                    self.apply_result(intent, OrderStatus::Cancelled, None, 0.0, None, 0.0)?;
-                    self.unknowns.remove(intent);
-                    return Ok(true);
-                }
-                Ok(false)
+                self.event(
+                    Some(intent),
+                    "unknown_not_found",
+                    json!({"client_id": u.cid, "checks": checks, "waited_s": py_round_n(waited, 3),
+                           "fills_checked": true}),
+                )?;
+                self.ledger
+                    .update_order(intent, OrderStatus::Cancelled, &[])?;
+                self.unknowns.remove(intent);
+                Ok(Step::Done)
             }
         }
+    }
+
+    async fn fills_clear(&self, ticker: &str) -> std::result::Result<Option<String>, CallError> {
+        let known: HashSet<String> = self
+            .ledger
+            .rows_where("market=?", [ticker])
+            .map_err(|e| CallError::NotSent(e.to_string()))?
+            .into_iter()
+            .filter_map(|r| r.order_id)
+            .collect();
+        let mut cursor: Option<String> = None;
+        let pages = self.cfg.list_max_pages.max(1);
+        for _ in 0..pages {
+            let (fills, next) = self
+                .api
+                .list_w(
+                    "/portfolio/fills",
+                    "fills",
+                    ticker,
+                    cursor.as_deref(),
+                    false,
+                )
+                .await?;
+            for f in fills {
+                match f.get("order_id").and_then(Value::as_str) {
+                    Some(o) if known.contains(o) => {}
+                    Some(o) => return Ok(Some(o.to_string())),
+                    None => return Ok(Some(String::new())),
+                }
+            }
+            match next {
+                Some(c) => cursor = Some(c),
+                None => return Ok(None),
+            }
+        }
+        Err(CallError::BadJson(format!(
+            "成交列表翻了 {pages} 页仍未翻完"
+        )))
     }
 
     async fn find_by_client_id(
@@ -713,8 +973,18 @@ impl Executor {
         cid: &str,
     ) -> std::result::Result<Option<Value>, CallError> {
         let mut cursor: Option<String> = None;
-        for _ in 0..self.cfg.list_max_pages.max(1) {
-            let (orders, next) = self.api.list_orders(ticker, cursor.as_deref()).await?;
+        let pages = self.cfg.list_max_pages.max(1);
+        for _ in 0..pages {
+            let (orders, next) = self
+                .api
+                .list_w(
+                    "/portfolio/orders",
+                    "orders",
+                    ticker,
+                    cursor.as_deref(),
+                    false,
+                )
+                .await?;
             if let Some(o) = orders
                 .into_iter()
                 .find(|o| o.get("client_order_id").and_then(Value::as_str) == Some(cid))
@@ -726,63 +996,160 @@ impl Executor {
                 None => return Ok(None),
             }
         }
-        Ok(None)
+        Err(CallError::BadJson(format!("列单翻了 {pages} 页仍未翻完")))
     }
 
-    fn resolve_with_order(&mut self, intent: &str, u: &Unknown, o: &Value) -> Result<()> {
+    async fn resolve_with_order(&mut self, intent: &str, u: &Unknown, o: &Value) -> Result<Step> {
         let view = match order_view(o) {
             Ok(v) => v,
             Err(e) => {
-                self.event(
-                    Some(intent),
-                    "unknown_lookup_failed",
-                    json!({"error": trunc(&format!("BadResponse: {e}"), 200), "client_id": u.cid}),
-                )?;
-                return Ok(());
+                self.lookup_failed(intent, &u.cid, &format!("BadResponse: {e}"))?;
+                return Ok(Step::Pending);
             }
         };
         let Some(row) = self.row(intent)? else {
             self.unknowns.remove(intent);
-            return Ok(());
+            return Ok(Step::Done);
         };
         let shares = py_float_or0(Some(&Value::String(row.quantity.clone()))).unwrap_or(0.0);
+        let m0 = row.matched_f64().unwrap_or(0.0);
         let side = row.outcome.as_deref().and_then(side_of).unwrap_or(Side::Up);
         let action = if row.action.as_deref() == Some("sell") {
             Action::Sell
         } else {
             Action::Buy
         };
-        let px = if view.fill > 0.0 {
-            let per = view.cost / view.fill;
-            let yes = if book_side(side, action) == "bid" {
-                py_round_n(per, 4)
-            } else {
-                py_round_n(1.0 - per, 4)
-            };
-            Some(match side {
-                Side::Up => yes,
-                Side::Down => py_round_n(1.0 - yes, 4),
-            })
-        } else {
-            None
-        };
+        let px = yes_avg_from_cost(book_side(side, action), view.cost, view.fill)
+            .map(|y| side_price(side, y));
         let fee = py_round_n(view.taker_fees, 4);
-        let status = if view.status.as_deref() == Some("resting") && view.remaining > 0.0 {
-            OrderStatus::Open
-        } else if view.fill >= shares - EPS {
+        let oid = view.order_id.clone().or_else(|| u.order_id.clone());
+        let below = view.fill + 1e-9 < m0;
+        if below {
+            self.counters.reconcile_mismatch += 1;
+            self.event(
+                Some(intent),
+                "resolve_fill_below_ledger",
+                json!({"ledger": row.matched, "exchange": o.get("fill_count_fp").cloned().unwrap_or(Value::Null)}),
+            )?;
+        }
+        let kind = if u.open {
+            "open_resolved"
+        } else {
+            "unknown_resolved"
+        };
+        if view.status.as_deref() == Some("resting") && view.remaining > 0.0 {
+            if row.status_enum() != Some(OrderStatus::Open) || (view.fill - m0).abs() > 1e-9 {
+                self.event(Some(intent), kind, json!({"client_id": u.cid, "order": o}))?;
+                if below {
+                    self.ledger.update_order(intent, OrderStatus::Open, &[])?;
+                } else {
+                    self.apply_result(intent, OrderStatus::Open, oid.clone(), view.fill, px, fee)?;
+                }
+            }
+            if let Some(x) = self.unknowns.get_mut(intent) {
+                x.open = true;
+                x.order_id = oid.clone();
+            }
+            if let Some(id) = oid {
+                let ticker = u.ticker.clone();
+                self.cancel_open(intent, &ticker, &id).await?;
+            }
+            return Ok(Step::Pending);
+        }
+        let status = if view.fill.max(m0) >= shares - EPS {
             OrderStatus::Filled
         } else {
             OrderStatus::Cancelled
         };
+        self.event(Some(intent), kind, json!({"client_id": u.cid, "order": o}))?;
+        if below {
+            self.ledger.update_order(intent, status, &[])?;
+        } else {
+            self.apply_result(intent, status, oid, view.fill, px, fee)?;
+        }
+        self.unknowns.remove(intent);
+        self.apply_reconcile(intent, o)?;
+        Ok(Step::Done)
+    }
+
+    pub fn operator_resolve(
+        &mut self,
+        intent: &str,
+        res: ManualResolution,
+        operator: &str,
+        note: &str,
+    ) -> Result<OrderStatus> {
+        let bad = |m: String| Err(ExecError::Operator(m));
+        if operator.trim().is_empty() || note.trim().is_empty() {
+            return bad("操作者与说明都必须给".into());
+        }
+        let Some(row) = self.row(intent)? else {
+            return bad(format!("账本里没有意图号 {intent}"));
+        };
+        if row.status_enum() != Some(OrderStatus::Unknown) {
+            return bad(format!(
+                "意图号 {intent} 的状态是 {},不是 UNKNOWN",
+                row.status
+            ));
+        }
+        let shares = py_float_or0(Some(&Value::String(row.quantity.clone()))).unwrap_or(0.0);
+        let m0 = row.matched_f64().unwrap_or(0.0);
+        let cid = client_order_id(intent);
+        let (status, detail) = match &res {
+            ManualResolution::NotPlaced => {
+                if m0 > 0.0 {
+                    return bad(format!("账本已记成交 {m0},不能判成没下"));
+                }
+                (OrderStatus::Cancelled, json!({"kind": "not_placed"}))
+            }
+            ManualResolution::Executed {
+                matched,
+                avg_price,
+                fee,
+                order_id,
+            } => {
+                let (m, p, f) = (*matched, *avg_price, *fee);
+                if !(m.is_finite() && p.is_finite() && f.is_finite()) {
+                    return bad("成交量 / 均价 / 费必须是有限数".into());
+                }
+                if m <= 0.0 || m > shares + EPS || m + EPS < m0 {
+                    return bad(format!("成交量 {m} 须在 ({m0}, {shares}] 内"));
+                }
+                if p <= 0.0 || p >= 1.0 || f < 0.0 {
+                    return bad(format!("均价 {p} 须在 (0, 1),费 {f} 须 ≥ 0"));
+                }
+                let st = if m >= shares - EPS {
+                    OrderStatus::Filled
+                } else {
+                    OrderStatus::Cancelled
+                };
+                (
+                    st,
+                    json!({"kind": "executed", "matched": m, "avg_price": p, "fee": f, "order_id": order_id}),
+                )
+            }
+        };
         self.event(
             Some(intent),
-            "unknown_resolved",
-            json!({"client_id": u.cid, "order": o}),
+            "operator_resolve",
+            json!({"operator": operator, "note": note, "client_id": cid, "resolution": detail}),
         )?;
-        let oid = view.order_id.clone().or_else(|| u.order_id.clone());
-        self.apply_result(intent, status, oid, view.fill, px, fee)?;
+        match res {
+            ManualResolution::NotPlaced => {
+                self.ledger.update_order(intent, status, &[])?;
+            }
+            ManualResolution::Executed {
+                matched,
+                avg_price,
+                fee,
+                order_id,
+            } => {
+                let oid = order_id.or(row.order_id.clone());
+                self.apply_result(intent, status, oid, matched, Some(avg_price), fee)?;
+            }
+        }
         self.unknowns.remove(intent);
-        self.apply_reconcile(intent, o)
+        Ok(status)
     }
 
     pub async fn recover(&mut self) -> Result<RecoverReport> {
@@ -790,15 +1157,14 @@ impl Executor {
         for r in self.ledger.rows()? {
             self.sent.insert(r.intent.clone());
         }
-        if let Ok(v) = self.ledger.restore_view() {
-            for r in &v.unsettled {
-                if let Some(c) = r
-                    .decision_json()
-                    .ok()
-                    .and_then(|d| d.get("close_ts").and_then(Value::as_f64))
-                {
-                    self.track_market(&r.market, c);
-                }
+        let v = self.ledger.restore_view()?;
+        for r in &v.unsettled {
+            if let Some(c) = r
+                .decision_json()
+                .ok()
+                .and_then(|d| d.get("close_ts").and_then(Value::as_f64))
+            {
+                self.track_market(&r.market, c);
             }
         }
         for r in self.ledger.active_rows()? {
@@ -840,7 +1206,9 @@ impl Executor {
                     rep.unknown += 1;
                 }
                 Some(OrderStatus::Open) => {
-                    if let Some(oid) = r.order_id.clone().filter(|s| !s.is_empty()) {
+                    let oid = r.order_id.clone().filter(|s| !s.is_empty());
+                    self.track(&r.intent, &r.market, oid.clone(), oid.is_some());
+                    if let Some(oid) = oid {
                         match self.api.cancel(&oid, &r.market).await {
                             Ok(_) => self.event(
                                 Some(&r.intent),
@@ -854,12 +1222,12 @@ impl Executor {
                             )?,
                         }
                     }
-                    self.track_unknown(&r.intent, &r.market, r.order_id.clone());
                     rep.open += 1;
                 }
                 _ => {}
             }
         }
+        self.recovered = true;
         Ok(rep)
     }
 
@@ -880,12 +1248,13 @@ impl Executor {
                 self.settled_local.insert(m);
                 continue;
             }
-            let r = match self.api.market(&m).await {
+            let r = match self.api.market_w(&m, false).await {
                 Ok(r) => r,
                 Err(CallError::RateLimited(_)) => {
                     self.counters.settle_429 += 1;
                     break;
                 }
+                Err(CallError::Deferred(_)) => break,
                 Err(_) => {
                     self.counters.settle_errors += 1;
                     continue;
@@ -1021,6 +1390,86 @@ impl Executor {
         }
         Ok(n)
     }
+}
+
+pub fn exchange_cash_flow(ledger: &Ledger) -> Result<CashFlow> {
+    let mut last_rec: HashMap<String, Value> = HashMap::new();
+    for ev in ledger.events()? {
+        if ev.kind == "reconcile" {
+            if let (Some(i), Ok(d)) = (ev.intent, kalshi_journal::py_json_loads(&ev.data)) {
+                last_rec.insert(i, d);
+            }
+        }
+    }
+    let num = |v: Option<&Value>| -> Option<f64> {
+        let v = v?;
+        if v.is_null() {
+            return None;
+        }
+        py_float(v).ok()
+    };
+    let mut cf = CashFlow::default();
+    let results: HashMap<String, String> = ledger
+        .settled()?
+        .into_iter()
+        .filter_map(|s| s.result.map(|r| (s.market, r)))
+        .collect();
+    let mut held: HashMap<(String, String), f64> = HashMap::new();
+    for r in ledger.rows()? {
+        let buy = r.action.as_deref() != Some("sell");
+        let rec = last_rec.get(&r.intent);
+        let ex = rec.and_then(|d| {
+            Some((
+                num(d.get("fill"))?,
+                num(d.get("cost")).unwrap_or(0.0),
+                num(d.get("fees")).unwrap_or(0.0),
+            ))
+        });
+        let fill = match ex {
+            Some((fill, cost, fees)) => {
+                cf.trades += if buy {
+                    -(cost + fees)
+                } else {
+                    fill - cost - fees
+                };
+                fill
+            }
+            None => {
+                let m = r.matched_f64()?;
+                if m <= 0.0 {
+                    continue;
+                }
+                let p = r
+                    .avg_price
+                    .as_deref()
+                    .and_then(|s| s.trim().parse::<f64>().ok())
+                    .unwrap_or(0.0);
+                let f = r
+                    .fee
+                    .as_deref()
+                    .and_then(|s| s.trim().parse::<f64>().ok())
+                    .unwrap_or(0.0);
+                cf.trades += if buy { -(m * p + f) } else { m * p - f };
+                cf.estimated.push(r.intent.clone());
+                m
+            }
+        };
+        if let Some(o) = r.outcome.clone() {
+            *held.entry((r.market.clone(), o)).or_insert(0.0) += if buy { fill } else { -fill };
+        }
+    }
+    for ((market, outcome), n) in held {
+        let win = match results.get(&market).map(String::as_str) {
+            Some("yes") => "Up",
+            Some("no") => "Down",
+            _ => continue,
+        };
+        if outcome == win {
+            cf.payouts += 0.0f64.max(py_round_n(n, 6));
+        }
+    }
+    cf.total = cf.trades + cf.payouts;
+    Ok(cf)
 }
 
 pub fn is_duplicate_reject(code: u16, text: &str) -> bool {

@@ -15,11 +15,12 @@ pub enum CallError {
     Transport(SendError),
     BadJson(String),
     NotSent(String),
+    Deferred(f64),
 }
 
 impl CallError {
     pub fn not_sent(&self) -> bool {
-        matches!(self, CallError::NotSent(_))
+        matches!(self, CallError::NotSent(_) | CallError::Deferred(_))
             || matches!(self, CallError::Transport(e) if e.kind == SendErrorKind::NotSent)
     }
 }
@@ -36,6 +37,7 @@ impl std::fmt::Display for CallError {
             CallError::Transport(e) => write!(f, "{e}"),
             CallError::BadJson(m) => write!(f, "JSONDecodeError: {m}"),
             CallError::NotSent(m) => write!(f, "NotSent: {m}"),
+            CallError::Deferred(s) => write!(f, "Deferred: 429 退避中,还剩 {s:.1} s"),
         }
     }
 }
@@ -95,16 +97,33 @@ impl Api {
         self.limiter.lock().ok().map(|mut g| f(&mut g))
     }
 
-    pub async fn call(
+    pub(crate) async fn call(
         &self,
         method: &str,
         path: &str,
         query: &[(&str, &str)],
         body: Option<&[u8]>,
     ) -> Result<Value, CallError> {
+        self.call_w(method, path, query, body, true).await
+    }
+
+    pub(crate) async fn call_w(
+        &self,
+        method: &str,
+        path: &str,
+        query: &[(&str, &str)],
+        body: Option<&[u8]>,
+        wait: bool,
+    ) -> Result<Value, CallError> {
         let is_get = method == "GET";
         if is_get {
             let now = self.clock.mono();
+            if !wait {
+                let left = self.with_limiter(|l| l.backoff_left(now)).unwrap_or(0.0);
+                if left > 0.0 {
+                    return Err(CallError::Deferred(left));
+                }
+            }
             let wait = self.with_limiter(|l| l.reserve(now)).unwrap_or(0.0);
             if wait > 0.0 {
                 self.clock.sleep(wait).await;
@@ -144,23 +163,54 @@ impl Api {
         py_json_loads(&r.text).map_err(|e| CallError::BadJson(trunc(&e.to_string(), 200)))
     }
 
-    pub async fn create(&self, body: &[u8]) -> Result<Value, CallError> {
+    pub(crate) async fn create(&self, body: &[u8]) -> Result<Value, CallError> {
         self.call("POST", "/portfolio/events/orders", &[], Some(body))
             .await
     }
 
     pub async fn get_order(&self, order_id: &str) -> Result<Value, CallError> {
+        self.get_order_w(order_id, true).await
+    }
+
+    pub(crate) async fn get_order_w(&self, order_id: &str, wait: bool) -> Result<Value, CallError> {
         if !id_ok(order_id) {
             return Err(CallError::NotSent(format!("单号不合格: {order_id:?}")));
         }
-        self.call("GET", &format!("/portfolio/orders/{order_id}"), &[], None)
-            .await
+        self.call_w(
+            "GET",
+            &format!("/portfolio/orders/{order_id}"),
+            &[],
+            None,
+            wait,
+        )
+        .await
     }
 
     pub async fn list_orders(
         &self,
         ticker: &str,
         cursor: Option<&str>,
+    ) -> Result<(Vec<Value>, Option<String>), CallError> {
+        self.list_w("/portfolio/orders", "orders", ticker, cursor, true)
+            .await
+    }
+
+    pub async fn list_fills(
+        &self,
+        ticker: &str,
+        cursor: Option<&str>,
+    ) -> Result<(Vec<Value>, Option<String>), CallError> {
+        self.list_w("/portfolio/fills", "fills", ticker, cursor, true)
+            .await
+    }
+
+    pub(crate) async fn list_w(
+        &self,
+        path: &str,
+        key: &str,
+        ticker: &str,
+        cursor: Option<&str>,
+        wait: bool,
     ) -> Result<(Vec<Value>, Option<String>), CallError> {
         if !ticker_ok(ticker) {
             return Err(CallError::NotSent(format!("ticker 不合格: {ticker:?}")));
@@ -169,17 +219,28 @@ impl Api {
         if let Some(c) = cursor.filter(|c| !c.is_empty()) {
             q.push(("cursor", c));
         }
-        let v = self.call("GET", "/portfolio/orders", &q, None).await?;
-        let orders = match v.get("orders") {
+        let v = self.call_w("GET", path, &q, None, wait).await?;
+        let items = match v.get(key) {
             Some(Value::Array(a)) => a.clone(),
-            _ => Vec::new(),
+            _ => {
+                return Err(CallError::BadJson(trunc(
+                    &format!("列表响应没有 {key} 数组: {v}"),
+                    200,
+                )))
+            }
         };
-        let next = v
-            .get("cursor")
-            .and_then(Value::as_str)
-            .filter(|c| !c.is_empty())
-            .map(str::to_string);
-        Ok((orders, next))
+        let next = match v.get("cursor") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(c)) if c.is_empty() => None,
+            Some(Value::String(c)) => Some(c.clone()),
+            Some(other) => {
+                return Err(CallError::BadJson(trunc(
+                    &format!("列表响应的 cursor 不是字符串: {other}"),
+                    200,
+                )))
+            }
+        };
+        Ok((items, next))
     }
 
     pub async fn cancel(&self, order_id: &str, ticker: &str) -> Result<Value, CallError> {
@@ -203,11 +264,15 @@ impl Api {
     }
 
     pub async fn market(&self, ticker: &str) -> Result<Value, CallError> {
+        self.market_w(ticker, true).await
+    }
+
+    pub(crate) async fn market_w(&self, ticker: &str, wait: bool) -> Result<Value, CallError> {
         if !ticker_ok(ticker) {
             return Err(CallError::NotSent(format!("ticker 不合格: {ticker:?}")));
         }
         let v = self
-            .call("GET", &format!("/markets/{ticker}"), &[], None)
+            .call_w("GET", &format!("/markets/{ticker}"), &[], None, wait)
             .await?;
         Ok(v.get("market")
             .cloned()

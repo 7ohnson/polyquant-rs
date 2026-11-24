@@ -3,7 +3,8 @@ mod common;
 use common::*;
 use kalshi_collector::fake::{FakeOrder, OrderScript};
 use kalshi_exec::{
-    client_order_id, Action, CallError, ExecError, ExecHooks, RejectClass, Side, SubmitOutcome,
+    client_order_id, Action, CallError, ExecError, ExecHooks, ManualResolution, RejectClass, Side,
+    SubmitOutcome,
 };
 use kalshi_journal::{py_json_loads, OrderStatus, PyNum};
 use std::sync::{Arc, Mutex};
@@ -26,7 +27,7 @@ fn data(e: &kalshi_exec::Executor, intent: &str, kind: &str) -> serde_json::Valu
 #[tokio::test]
 async fn fill_up_and_down_then_reconcile_fee() {
     let h = H::new(1000.0, "fill").await;
-    let mut e = h.exec();
+    let mut e = h.ready().await;
     let up = req("kp|a|1|up", MK, Side::Up, Action::Buy, PyNum::Int(50), 0.81);
     let dn = req(
         "kp|a|1|down",
@@ -98,7 +99,7 @@ async fn fill_up_and_down_then_reconcile_fee() {
 #[tokio::test]
 async fn partial_nofill_price_improvement() {
     let h = H::new(1000.0, "partial").await;
-    let mut e = h.exec();
+    let mut e = h.ready().await;
     h.ex.push_script(OrderScript::Partial { filled: 2.0 });
     h.ex.push_script(OrderScript::NoFill);
     h.ex.push_script(OrderScript::FillAt { yes_price: 0.40 });
@@ -172,10 +173,12 @@ impl ExecHooks for Zero {
 #[tokio::test]
 async fn rejects_three_classes() {
     let h = H::new(1000.0, "rejects").await;
-    let mut e = h.exec_with(kalshi_exec::ExecConfig {
-        shard_index: Some(2),
-        ..cfg()
-    });
+    let mut e = h
+        .ready_with(kalshi_exec::ExecConfig {
+            shard_index: Some(2),
+            ..cfg()
+        })
+        .await;
     let zeroed = Arc::new(Mutex::new(Vec::new()));
     e.set_hooks(Box::new(Zero(zeroed.clone())));
     h.ex.push_script(OrderScript::RejectFunds);
@@ -276,7 +279,7 @@ async fn rejects_three_classes() {
 #[tokio::test]
 async fn error_streak_halts_and_blocks_new_orders() {
     let h = H::new(1000.0, "errhalt").await;
-    let mut e = h.exec();
+    let mut e = h.ready().await;
     for i in 0..5 {
         h.ex.push_script(OrderScript::RejectOther);
         e.submit(req(
@@ -312,7 +315,7 @@ async fn error_streak_halts_and_blocks_new_orders() {
 #[tokio::test]
 async fn timeout_executed_is_found_and_filled() {
     let h = H::new(1000.0, "to-yes").await;
-    let mut e = h.exec();
+    let mut e = h.ready().await;
     h.ex.push_script(OrderScript::Timeout {
         executed: true,
         hold: Duration::from_secs(3),
@@ -381,9 +384,9 @@ async fn timeout_executed_is_found_and_filled() {
 }
 
 #[tokio::test]
-async fn timeout_not_executed_confirmed_absent() {
+async fn timeout_not_executed_stays_unknown_halts_then_operator() {
     let h = H::new(1000.0, "to-no").await;
-    let mut e = h.exec();
+    let mut e = h.ready().await;
     h.ex.push_script(OrderScript::Timeout {
         executed: false,
         hold: Duration::from_secs(3),
@@ -394,38 +397,49 @@ async fn timeout_not_executed_confirmed_absent() {
             .unwrap(),
         SubmitOutcome::Unknown
     );
-    e.tick().await.unwrap();
-    assert_eq!(row(&e, "t1").status, "UNKNOWN");
-    for _ in 0..14 {
+    let mut halted = false;
+    for _ in 0..40 {
         h.clock.advance(2.0);
-        e.tick().await.unwrap();
+        if e.tick().await.unwrap().unknown_halt {
+            halted = true;
+            break;
+        }
+        assert_eq!(row(&e, "t1").status, "UNKNOWN");
     }
-    assert_eq!(row(&e, "t1").status, "UNKNOWN", "28 秒还不定");
-    h.clock.advance(2.0);
-    e.tick().await.unwrap();
+    assert!(halted);
+    assert_eq!(row(&e, "t1").status, "UNKNOWN");
+    assert_eq!(e.ledger().halt().unwrap().as_deref(), Some("unknown_order"));
+    assert!(events_of(&e, "unknown_not_found").is_empty());
+    let st = e
+        .operator_resolve(
+            "t1",
+            ManualResolution::NotPlaced,
+            "ops",
+            "演示环境核过:交易所没有这张单",
+        )
+        .unwrap();
+    assert_eq!(st, OrderStatus::Cancelled);
     let r = row(&e, "t1");
     assert_eq!(
         (r.status.as_str(), r.matched.as_deref()),
         ("CANCELLED", Some("0.0"))
     );
+    let d = data(&e, "t1", "operator_resolve");
+    assert_eq!(d["operator"], "ops");
+    assert_eq!(d["resolution"]["kind"], "not_placed");
     assert_eq!(
-        kinds(&e, "t1"),
-        [
-            "SUBMITTING",
-            "unknown",
-            "UNKNOWN",
-            "unknown_not_found",
-            "CANCELLED"
-        ]
+        e.ledger().halt().unwrap().as_deref(),
+        Some("unknown_order"),
+        "操作员定终态不清闩锁"
     );
-    assert!(e.ledger().halt().unwrap().is_none(), "30 秒内查清,不停机");
+    assert_eq!(e.unresolved_unknown(), 0);
     assert_eq!(h.ex.creates(), 1);
 }
 
 #[tokio::test]
 async fn read_delay_then_found() {
     let h = H::new(1000.0, "readdelay").await;
-    let mut e = h.exec();
+    let mut e = h.ready().await;
     h.ex.with(|s| s.read_delay = 2);
     h.ex.push_script(OrderScript::Timeout {
         executed: true,
@@ -446,7 +460,7 @@ async fn read_delay_then_found() {
 #[tokio::test]
 async fn half_response_both_ways() {
     let h = H::new(1000.0, "half").await;
-    let mut e = h.exec();
+    let mut e = h.ready().await;
     h.ex.push_script(OrderScript::HalfResponse { executed: true });
     h.ex.push_script(OrderScript::HalfResponse { executed: false });
     assert_eq!(
@@ -468,14 +482,14 @@ async fn half_response_both_ways() {
         h.clock.advance(2.0);
         e.tick().await.unwrap();
     }
-    assert_eq!(row(&e, "h2").status, "CANCELLED");
+    assert_eq!(row(&e, "h2").status, "UNKNOWN", "查不到不自动判没下");
     assert_eq!(h.ex.creates(), 2);
 }
 
 #[tokio::test]
 async fn unknown_unresolved_halts_after_60s() {
     let h = H::new(1000.0, "unk-halt").await;
-    let mut e = h.exec();
+    let mut e = h.ready().await;
     h.ex.push_script(OrderScript::Timeout {
         executed: true,
         hold: Duration::from_secs(3),
@@ -516,15 +530,20 @@ async fn unknown_unresolved_halts_after_60s() {
     assert!(matches!(x, Err(ExecError::Halted(_))));
     assert_eq!(h.ex.creates(), 1);
     h.ex.with(|s| s.get_429.clear());
-    h.clock.advance(2.0);
-    e.tick().await.unwrap();
+    for _ in 0..60 {
+        h.clock.advance(2.0);
+        e.tick().await.unwrap();
+        if row(&e, "u1").status == "FILLED" {
+            break;
+        }
+    }
     assert_eq!(row(&e, "u1").status, "FILLED");
 }
 
 #[tokio::test]
 async fn rate_limit_on_create_and_get() {
     let h = H::new(1000.0, "429").await;
-    let mut e = h.exec();
+    let mut e = h.ready().await;
     h.ex.push_script(OrderScript::RateLimit {
         retry_after: Some("7".into()),
     });
@@ -541,7 +560,7 @@ async fn rate_limit_on_create_and_get() {
     );
     assert_eq!(kinds(&e, "l1"), ["SUBMITTING", "rejected", "REJECTED"]);
     assert_eq!(e.err_streak(), 1);
-    let lim = e.api().limiter();
+    let lim = e.limiter();
     assert_eq!(
         (lim.n429, lim.by_endpoint.get("order_create").copied()),
         (1, Some(1))
@@ -553,7 +572,7 @@ async fn rate_limit_on_create_and_get() {
     e.submit(req("l2", MK, Side::Up, Action::Buy, PyNum::Int(1), 0.5))
         .await
         .unwrap();
-    assert!(e.api().limiter().backoff_left(h.clock_mono()) > 0.0);
+    assert!(e.limiter().backoff_left(h.clock_mono()) > 0.0);
     h.clock.advance(100.0);
     h.ex.with(|s| s.get_429.push_back(Some("2".into())));
     h.ex.with(|s| s.get_429.push_back(None));
@@ -566,14 +585,14 @@ async fn rate_limit_on_create_and_get() {
     let b = e.balance().await.unwrap();
     assert!(h.clock_mono() - m0 >= 2.0);
     assert!((b.cash - 1000.0).abs() < 1e-9);
-    assert_eq!(e.api().limiter().n429, 0, "GET 成功清零");
+    assert_eq!(e.limiter().n429, 0, "GET 成功清零");
     assert_eq!(e.counters().balance_errors, 2);
 }
 
 #[tokio::test]
 async fn ack_and_lookup_disagree_on_count() {
     let h = H::new(1000.0, "mismatch").await;
-    let mut e = h.exec();
+    let mut e = h.ready().await;
     h.ex.push_script(OrderScript::AckMismatch { ack_fill: 4.0 });
     e.submit(req("m1", MK, Side::Up, Action::Buy, PyNum::Int(5), 0.5))
         .await
@@ -609,7 +628,7 @@ async fn ack_and_lookup_disagree_on_count() {
 #[tokio::test]
 async fn duplicate_client_order_id_detected_and_never_resent() {
     let h = H::new(1000.0, "dup").await;
-    let mut e = h.exec();
+    let mut e = h.ready().await;
     e.submit(req("d1", MK, Side::Up, Action::Buy, PyNum::Int(2), 0.5))
         .await
         .unwrap();
@@ -621,6 +640,7 @@ async fn duplicate_client_order_id_detected_and_never_resent() {
     let h2_path = tmp_ledger("dup-other");
     let led2 = kalshi_journal::Ledger::open(&h2_path, "fp-test", "live").unwrap();
     let mut e2 = kalshi_exec::Executor::new(led2, h.rest(), h.clock.clone(), cfg()).unwrap();
+    e2.recover().await.unwrap();
     let o = e2
         .submit(req("d1", MK, Side::Up, Action::Buy, PyNum::Int(2), 0.5))
         .await
@@ -655,7 +675,7 @@ async fn duplicate_client_order_id_detected_and_never_resent() {
 #[tokio::test]
 async fn invalid_requests_never_touch_ledger_or_exchange() {
     let h = H::new(1000.0, "invalid").await;
-    let mut e = h.exec();
+    let mut e = h.ready().await;
     let bad = [
         req("i1", MK, Side::Up, Action::Buy, PyNum::Int(0), 0.5),
         req("i2", MK, Side::Up, Action::Buy, PyNum::Float(f64::NAN), 0.5),
@@ -688,7 +708,7 @@ async fn invalid_requests_never_touch_ledger_or_exchange() {
 #[tokio::test]
 async fn settlement_delay_and_pnl() {
     let h = H::new(1000.0, "settle").await;
-    let mut e = h.exec();
+    let mut e = h.ready().await;
     h.ex.add_market(MK, "no", 2);
     e.submit(req("s1", MK, Side::Down, Action::Buy, PyNum::Int(10), 0.7))
         .await
@@ -731,7 +751,7 @@ async fn settlement_delay_and_pnl() {
 #[tokio::test]
 async fn settlement_waits_for_active_orders() {
     let h = H::new(1000.0, "settle-active").await;
-    let mut e = h.exec();
+    let mut e = h.ready().await;
     h.ex.add_market(MK, "yes", 0);
     e.submit(req("a1", MK, Side::Up, Action::Buy, PyNum::Int(2), 0.5))
         .await
@@ -753,7 +773,10 @@ async fn settlement_waits_for_active_orders() {
         h.clock.advance(15.0);
         e.tick().await.unwrap();
     }
-    assert_eq!(row(&e, "a2").status, "CANCELLED");
+    assert_eq!(row(&e, "a2").status, "UNKNOWN", "查不到不自动判没下");
+    assert!(e.poll_settlements().await.unwrap().is_empty());
+    e.operator_resolve("a2", ManualResolution::NotPlaced, "ops", "核过没有")
+        .unwrap();
     let s = e.poll_settlements().await.unwrap();
     assert_eq!(s.len(), 1);
 }
@@ -761,12 +784,13 @@ async fn settlement_waits_for_active_orders() {
 #[tokio::test]
 async fn exit_cancels_open_orders() {
     let h = H::new(1000.0, "exit").await;
-    let mut e = h.exec();
+    let mut e = h.ready().await;
     h.ex.push_script(OrderScript::Resting);
     h.ex.push_script(OrderScript::Timeout {
         executed: false,
         hold: Duration::from_secs(3),
     });
+    h.ex.with(|s| s.delete_5xx = 1);
     let o = e
         .submit(req("x1", MK, Side::Up, Action::Buy, PyNum::Int(2), 0.5))
         .await
@@ -781,6 +805,7 @@ async fn exit_cancels_open_orders() {
     e.submit(req("x2", MK, Side::Up, Action::Buy, PyNum::Int(2), 0.5))
         .await
         .unwrap();
+    assert!(kinds(&e, "x1").contains(&"cancel_open_failed".to_string()));
     let n = e.cancel_on_exit().await.unwrap();
     assert_eq!(n, 1);
     assert_eq!(
@@ -809,6 +834,7 @@ async fn bad_signature_is_rejected_by_fake() {
     let rest =
         kalshi_core::rest::Rest::new(&h.srv.rest_base(), Some((KEY_ID.into(), other))).unwrap();
     let mut e = kalshi_exec::Executor::new(h.ledger(), rest, h.clock.clone(), cfg()).unwrap();
+    e.recover().await.unwrap();
     let o = e
         .submit(req("b1", MK, Side::Up, Action::Buy, PyNum::Int(1), 0.5))
         .await
@@ -829,12 +855,23 @@ async fn bad_signature_is_rejected_by_fake() {
 #[tokio::test]
 async fn preexisting_fake_order_helper_shape() {
     let h = H::new(1000.0, "shape").await;
-    let mut e = h.exec();
+    let mut e = h.ready().await;
     e.submit(req("o1", MK, Side::Up, Action::Buy, PyNum::Int(1), 0.5))
         .await
         .unwrap();
     let oid = row(&e, "o1").order_id.unwrap();
-    let v = e.api().get_order(&oid).await.unwrap();
+    let raw = h
+        .rest()
+        .send_signed(
+            "GET",
+            &format!("/portfolio/orders/{oid}"),
+            &[],
+            None,
+            Duration::from_secs(3),
+        )
+        .await
+        .unwrap();
+    let v = py_json_loads(&raw.text).unwrap();
     for k in [
         "order_id",
         "user_id",

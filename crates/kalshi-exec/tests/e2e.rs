@@ -8,7 +8,7 @@ use kalshi_journal::{OrderStatus, PyNum};
 #[tokio::test]
 async fn ledger_cash_matches_exchange_balance_to_the_cent() {
     let h = H::new(1000.0, "e2e").await;
-    let mut e = h.exec();
+    let mut e = h.ready().await;
     let (m1, m2, m3, m4) = (
         "KXBTC15M-E2E-1",
         "KXETH15M-E2E-2",
@@ -168,6 +168,13 @@ async fn ledger_cash_matches_exchange_balance_to_the_cent() {
     assert!(
         (ledger_pnl - ex_delta).abs() < 1e-6,
         "账本 {ledger_pnl} / 交易所 {ex_delta}"
+    );
+    let cf = kalshi_exec::exchange_cash_flow(e.ledger()).unwrap();
+    assert!(cf.estimated.is_empty(), "{:?}", cf.estimated);
+    assert!(
+        (cf.total - ex_delta).abs() < 1e-6,
+        "交易所口径 {} / 交易所 {ex_delta}",
+        cf.total
     );
     assert!(h.ex.state().positions.values().all(|v| *v == 0));
     assert_eq!(h.ex.creates(), 10);

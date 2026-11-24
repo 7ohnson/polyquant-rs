@@ -136,6 +136,26 @@ pub fn order_view(o: &Value) -> Result<OrderView, String> {
     })
 }
 
+pub fn trunc4(x: f64) -> f64 {
+    ((x + 1e-9) * 1e4).floor() / 1e4
+}
+
+pub fn yes_avg_from_cost(book_side: &str, cost: f64, fill: f64) -> Option<f64> {
+    if fill.is_nan() || fill <= 0.0 || !cost.is_finite() {
+        return None;
+    }
+    let per = cost / fill;
+    let yes = if book_side == "bid" { per } else { 1.0 - per };
+    Some(trunc4(yes))
+}
+
+pub fn side_price(side: Side, yes: f64) -> f64 {
+    match side {
+        Side::Up => yes,
+        Side::Down => py_round_n(1.0 - yes, 4),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -155,6 +175,16 @@ mod tests {
         assert_eq!((a.matched, a.price, a.fee), (0.0, None, 0.0));
         assert!(parse_create(Side::Up, &json!({"fill_count": "x"})).is_err());
         assert!(parse_create(Side::Up, &json!({"fill_count": "nan"})).is_err());
+    }
+
+    #[test]
+    fn resolved_avg_matches_ack_path() {
+        let y = yes_avg_from_cost("ask", 38.0, 50.0).unwrap();
+        assert_eq!(y, 0.24);
+        assert_eq!(side_price(Side::Down, y), 0.76);
+        assert_eq!(yes_avg_from_cost("bid", 0.8099, 2.0), Some(0.4049));
+        assert_eq!(yes_avg_from_cost("bid", 0.86, 2.0), Some(0.43));
+        assert_eq!(yes_avg_from_cost("bid", 1.0, 0.0), None);
     }
 
     #[test]

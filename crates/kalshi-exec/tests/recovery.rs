@@ -1,9 +1,9 @@
 mod common;
 
 use common::*;
-use kalshi_collector::fake::OrderScript;
-use kalshi_exec::{client_order_id, Action, ExecError, RecoverReport, Side};
-use kalshi_journal::{Ledger, OrderStatus, PyNum};
+use kalshi_collector::fake::{FakeOrder, OrderScript};
+use kalshi_exec::{client_order_id, Action, ExecError, ManualResolution, RecoverReport, Side};
+use kalshi_journal::{Ledger, OrderSet, OrderStatus, PyNum};
 use std::time::Duration;
 
 const MK: &str = "KXETH15M-26NOV240130-30";
@@ -26,7 +26,13 @@ async fn resubmit_refused(e: &mut kalshi_exec::Executor, h: &H, intent: &str) {
     let r = e
         .submit(req(intent, MK, Side::Up, Action::Buy, PyNum::Int(3), 0.5))
         .await;
-    assert!(matches!(r, Err(ExecError::AlreadySent(_))), "{r:?}");
+    assert!(
+        matches!(
+            r,
+            Err(ExecError::AlreadySent(_)) | Err(ExecError::Halted(_))
+        ),
+        "{r:?}"
+    );
     assert_eq!(h.ex.creates(), before);
 }
 
@@ -74,6 +80,7 @@ async fn crash_at_submitting_request_reached_exchange() {
             post_timeout: Duration::from_secs(5),
             ..cfg()
         });
+        a.recover().await.unwrap();
         let r = tokio::time::timeout(
             Duration::from_millis(400),
             a.submit(req("s1", MK, Side::Up, Action::Buy, PyNum::Int(3), 0.45)),
@@ -129,10 +136,16 @@ async fn crash_at_submitting_request_never_sent() {
     }
     let mut b = h.exec();
     assert_eq!(b.recover().await.unwrap().unknown, 1);
-    for _ in 0..16 {
+    for _ in 0..35 {
         b.tick().await.unwrap();
         h.clock.advance(2.0);
     }
+    b.tick().await.unwrap();
+    assert_eq!(row(&b, "s2").status, "UNKNOWN");
+    assert_eq!(b.ledger().halt().unwrap().as_deref(), Some("unknown_order"));
+    assert_eq!(h.ex.creates(), 0, "恢复从不重发");
+    b.operator_resolve("s2", ManualResolution::NotPlaced, "ops", "核过没有")
+        .unwrap();
     let r = row(&b, "s2");
     assert_eq!(
         (r.status.as_str(), r.matched.as_deref()),
@@ -144,12 +157,10 @@ async fn crash_at_submitting_request_never_sent() {
             "SUBMITTING",
             "recover_unknown",
             "UNKNOWN",
-            "unknown_not_found",
+            "operator_resolve",
             "CANCELLED"
         ]
     );
-    assert_eq!(h.ex.creates(), 0, "恢复从不重发");
-    assert!(b.ledger().halt().unwrap().is_none());
     resubmit_refused(&mut b, &h, "s2").await;
 }
 
@@ -161,7 +172,7 @@ async fn crash_at_unknown() {
         hold: Duration::from_secs(3),
     });
     {
-        let mut a = h.exec();
+        let mut a = h.ready().await;
         a.submit(req(
             "u1",
             MK,
@@ -191,17 +202,57 @@ async fn crash_at_unknown() {
     resubmit_refused(&mut b, &h, "u1").await;
 }
 
+pub fn seed_open(h: &H, intent: &str, oid: &str, matched_c: i64, on_exchange: bool) {
+    let led = h.ledger();
+    led.insert_order(
+        &req(intent, MK, Side::Up, Action::Buy, PyNum::Int(3), 0.5).intent_json(),
+        "live",
+    )
+    .unwrap();
+    let m = matched_c as f64 / 100.0;
+    led.update_order(
+        intent,
+        OrderStatus::Open,
+        &[
+            OrderSet::OrderId(Some(oid.into())),
+            OrderSet::Matched(PyNum::Float(m)),
+            OrderSet::AvgPrice(if m > 0.0 {
+                Some(PyNum::Float(0.5))
+            } else {
+                None
+            }),
+            OrderSet::Fee(Some(PyNum::Float(0.0175))),
+            OrderSet::Charge(PyNum::Float(m * 0.5 + 0.0175)),
+        ],
+    )
+    .unwrap();
+    led.close().unwrap();
+    if on_exchange {
+        h.ex.with(|s| {
+            s.cid_arrivals.insert(client_order_id(intent), 1);
+            s.orders.push(FakeOrder {
+                order_id: oid.into(),
+                client_order_id: client_order_id(intent),
+                ticker: MK.into(),
+                book_side: "bid".into(),
+                reduce_only: false,
+                yes_bp: 5000,
+                initial_c: 300,
+                fill_c: matched_c,
+                remaining_c: 300 - matched_c,
+                status: "resting".into(),
+                fee_u: 17_500,
+                cost_u: matched_c * 5000,
+                hidden_reads: 0,
+            })
+        });
+    }
+}
+
 #[tokio::test]
 async fn crash_with_open_order() {
     let h = H::new(1000.0, "rec-open").await;
-    h.ex.push_script(OrderScript::Resting);
-    {
-        let mut a = h.exec();
-        a.submit(req("o1", MK, Side::Up, Action::Buy, PyNum::Int(3), 0.5))
-            .await
-            .unwrap();
-        assert_eq!(row(&a, "o1").status, "OPEN");
-    }
+    seed_open(&h, "o1", "open-1", 0, true);
     let mut b = h.exec();
     assert_eq!(b.recover().await.unwrap().open, 1);
     b.tick().await.unwrap();
@@ -217,7 +268,7 @@ async fn crash_with_open_order() {
         "{k:?}"
     );
     assert_eq!(h.ex.state().orders[0].status, "canceled");
-    assert_eq!(h.ex.creates(), 1);
+    assert_eq!(h.ex.creates(), 0);
 }
 
 #[tokio::test]
@@ -245,10 +296,12 @@ async fn recover_on_python_style_ledger_rows() {
     }
     let mut b = h.exec();
     assert_eq!(b.recover().await.unwrap().unknown, 1);
-    for _ in 0..16 {
+    for _ in 0..35 {
         b.tick().await.unwrap();
         h.clock.advance(2.0);
     }
-    assert_eq!(row(&b, "abc123").status, "CANCELLED");
+    b.tick().await.unwrap();
+    assert_eq!(row(&b, "abc123").status, "UNKNOWN");
+    assert_eq!(b.ledger().halt().unwrap().as_deref(), Some("unknown_order"));
     assert_eq!(h.ex.creates(), 0);
 }

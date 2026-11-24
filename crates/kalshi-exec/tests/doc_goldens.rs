@@ -19,7 +19,7 @@ const INTENT: &str = "kp|KXETH15M-26NOV240130-30|1795155300|up";
 #[tokio::test]
 async fn reject_bodies_classified() {
     let h = H::new(100.0, "doc-rej").await;
-    let mut e = h.exec();
+    let mut e = h.ready().await;
     let cases = [
         (
             400,
@@ -74,7 +74,7 @@ async fn reject_bodies_classified() {
 #[tokio::test]
 async fn get_order_and_list_orders_bodies() {
     let h = H::new(100.0, "doc-get").await;
-    let mut e = h.exec();
+    let mut e = h.ready().await;
     let ack = r#"{"average_fee_paid": "0.0128", "average_fill_price": "0.2400", "client_order_id": "x", "fill_count": "50.00", "order_id": "ord-doc-1", "remaining_count": "0.00", "ts_ms": 1}"#;
     h.ex.push_script(OrderScript::Raw {
         code: 201,
@@ -95,7 +95,7 @@ async fn get_order_and_list_orders_bodies() {
         (Some("0.638400"), Some("38.6384"))
     );
     let h = H::new(100.0, "doc-list").await;
-    let mut e = h.exec();
+    let mut e = h.ready().await;
     h.ex.push_script(OrderScript::Timeout {
         executed: false,
         hold: Duration::from_secs(3),
@@ -137,7 +137,7 @@ async fn get_order_and_list_orders_bodies() {
 #[tokio::test]
 async fn market_and_balance_bodies() {
     let h = H::new(100.0, "doc-mkt").await;
-    let mut e = h.exec();
+    let mut e = h.ready().await;
     e.submit(req("m1", MK, Side::Down, Action::Buy, PyNum::Int(2), 0.5))
         .await
         .unwrap();

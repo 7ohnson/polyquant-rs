@@ -13,7 +13,7 @@ const FIXTURE: &str =
 #[tokio::test]
 async fn real_acks_replay_to_same_ledger_rows() {
     let h = H::new(0.0, "real-acks").await;
-    let mut e = h.exec();
+    let mut e = h.ready().await;
     let lines: Vec<Value> = FIXTURE
         .lines()
         .filter(|l| !l.is_empty())
