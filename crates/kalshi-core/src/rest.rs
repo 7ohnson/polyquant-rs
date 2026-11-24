@@ -14,9 +14,169 @@ pub struct Rest {
     auth: Option<(String, Arc<Signer>)>,
     min_interval: Duration,
     last: Arc<Mutex<Option<Instant>>>,
+    pin: Option<(String, u16)>,
+}
+
+pub const REST_PATHS: &[&str] = &[""];
+pub const WS_PATHS: &[&str] = &["/trade-api/ws/v2"];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StrictUrl {
+    pub scheme: String,
+    pub host: String,
+    pub port: u16,
+    pub loopback: bool,
+}
+
+pub fn strict_url(raw: &str, paths: &[&str]) -> std::result::Result<StrictUrl, String> {
+    if raw.is_empty() {
+        return Err("地址为空".into());
+    }
+    if let Some(c) = raw.chars().find(|c| {
+        !c.is_ascii()
+            || c.is_ascii_whitespace()
+            || c.is_ascii_control()
+            || matches!(c, '\\' | '@' | '%' | '?' | '#')
+    }) {
+        return Err(format!("地址含不许的字符 {c:?}"));
+    }
+    if raw.contains("..") {
+        return Err("地址含 ..".into());
+    }
+    let Some((scheme, rest)) = raw.split_once("://") else {
+        return Err("地址缺协议(scheme://)".into());
+    };
+    let scheme = scheme.to_ascii_lowercase();
+    if !matches!(scheme.as_str(), "http" | "https" | "ws" | "wss") {
+        return Err(format!("协议 {scheme} 不许(只许 http / https / ws / wss)"));
+    }
+    let (auth, raw_path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, ""),
+    };
+    let url = reqwest::Url::parse(raw).map_err(|e| format!("地址解析失败:{e}"))?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("地址不许带用户信息".into());
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err("地址不许带 query / fragment".into());
+    }
+    let host_raw = url.host_str().ok_or("地址没有主机")?.to_string();
+    let (raw_host, raw_port) = if auth.starts_with('[') {
+        let end = auth.find(']').ok_or("IPv6 主机缺 ]")?;
+        let tail = &auth[end + 1..];
+        let port = match tail.strip_prefix(':') {
+            Some(p) => Some(p),
+            None if tail.is_empty() => None,
+            None => return Err(format!("主机 {host_raw} 之后有多余字符")),
+        };
+        (&auth[..=end], port)
+    } else {
+        match auth.split_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (auth, None),
+        }
+    };
+    if raw_host.to_ascii_lowercase() != host_raw {
+        return Err(format!(
+            "主机写法与解析结果({host_raw})不一致(十进制 / 八进制 / 短写 IP 等一律拒)"
+        ));
+    }
+    if host_raw.is_empty() || host_raw.ends_with('.') || host_raw.contains("..") {
+        return Err(format!("主机 {host_raw} 不许(空、末尾点)"));
+    }
+    if host_raw.split('.').any(|l| l.starts_with("xn--")) {
+        return Err(format!("主机 {host_raw} 不许(国际化域名)"));
+    }
+    let port = url
+        .port_or_known_default()
+        .ok_or_else(|| format!("主机 {host_raw} 没有端口"))?;
+    if let Some(p) = raw_port {
+        if p != port.to_string() {
+            return Err(format!("主机 {host_raw} 的端口写法不规范"));
+        }
+    }
+    let path = url.path().trim_end_matches('/');
+    if raw_path.trim_end_matches('/') != path || !paths.contains(&path) {
+        return Err(format!("主机 {host_raw} 之后的路径不许(只许 {paths:?})"));
+    }
+    let host = host_raw
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_string();
+    let loopback = host == "localhost"
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    Ok(StrictUrl {
+        scheme,
+        host,
+        port,
+        loopback,
+    })
 }
 
 impl Rest {
+    pub fn new_strict(base: &str, auth: Option<(String, Arc<Signer>)>) -> Result<Self> {
+        let s = strict_url(base, REST_PATHS).map_err(|e| anyhow::anyhow!("REST 基址:{e}"))?;
+        anyhow::ensure!(
+            matches!(s.scheme.as_str(), "http" | "https"),
+            "REST 基址只许 http / https"
+        );
+        let mut b = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+        if s.loopback {
+            b = b.no_proxy();
+        }
+        let http = b
+            .timeout(Duration::from_secs(10))
+            .connect_timeout(Duration::from_secs(5))
+            .pool_idle_timeout(Duration::from_secs(90))
+            .tcp_keepalive(Duration::from_secs(30))
+            .tcp_nodelay(true)
+            .user_agent("polyquant-kalshi-rs/0.1")
+            .build()?;
+        Ok(Rest {
+            http,
+            base: base.trim_end_matches('/').to_string(),
+            auth,
+            min_interval: Duration::from_millis(250),
+            last: Arc::new(Mutex::new(None)),
+            pin: Some((s.host, s.port)),
+        })
+    }
+
+    pub fn pinned(&self) -> Option<(&str, u16)> {
+        self.pin.as_ref().map(|(h, p)| (h.as_str(), *p))
+    }
+
+    fn check_pin(&self, url: &str) -> std::result::Result<(), String> {
+        let Some((h, p)) = &self.pin else {
+            return Ok(());
+        };
+        if url.contains("..")
+            || url.chars().any(|c| {
+                !c.is_ascii()
+                    || c.is_ascii_whitespace()
+                    || c.is_ascii_control()
+                    || matches!(c, '\\' | '@' | '#')
+            })
+        {
+            return Err("请求路径含不许的字符,请求没有发出".into());
+        }
+        let u = reqwest::Url::parse(url).map_err(|e| format!("请求地址解析失败:{e}"))?;
+        let host = u
+            .host_str()
+            .unwrap_or("")
+            .trim_start_matches('[')
+            .trim_end_matches(']');
+        if host != h || u.port_or_known_default() != Some(*p) || !u.username().is_empty() {
+            return Err(format!(
+                "请求主机 {host} 与钉住的 {h}:{p} 不符,请求没有发出"
+            ));
+        }
+        Ok(())
+    }
+
     pub fn new(base: &str, auth: Option<(String, Arc<Signer>)>) -> Result<Self> {
         let mut b = reqwest::Client::builder();
         if base.contains("://127.0.0.1") || base.contains("://localhost") {
@@ -36,6 +196,7 @@ impl Rest {
             auth,
             min_interval: Duration::from_millis(250),
             last: Arc::new(Mutex::new(None)),
+            pin: None,
         })
     }
 
@@ -70,7 +231,11 @@ impl Rest {
     ) -> Result<Option<Value>> {
         self.pace().await;
         let full = format!("{API}{path}");
-        let mut req = self.http.get(format!("{}{}", self.base, full)).query(query);
+        let url = format!("{}{}", self.base, full);
+        if let Err(e) = self.check_pin(&url) {
+            bail!("GET {}: {e}", path.chars().take(80).collect::<String>());
+        }
+        let mut req = self.http.get(url).query(query);
         if signed {
             let Some((kid, signer)) = &self.auth else {
                 bail!("该接口需要鉴权,但未配置 key");
@@ -186,10 +351,14 @@ impl Rest {
             msg: format!("非法方法 {method},请求没有发出"),
         })?;
         let full = format!("{API}{path}");
-        let mut req = self
-            .http
-            .request(m, format!("{}{}", self.base, full))
-            .timeout(timeout);
+        let url = format!("{}{}", self.base, full);
+        if let Err(e) = self.check_pin(&url) {
+            return Err(SendError {
+                kind: SendErrorKind::NotSent,
+                msg: format!("{method}: {e}"),
+            });
+        }
+        let mut req = self.http.request(m, url).timeout(timeout);
         if !query.is_empty() {
             req = req.query(query);
         }
@@ -205,6 +374,12 @@ impl Rest {
             .await
             .map_err(|e| SendError::from_reqwest(method, path, &e))?;
         let status = r.status().as_u16();
+        if self.pin.is_some() && (300..400).contains(&status) {
+            return Err(SendError {
+                kind: SendErrorKind::Other,
+                msg: format!("{method} {path}: HTTP {status} 重定向,不跟随"),
+            });
+        }
         let retry_after = r
             .headers()
             .get("Retry-After")
