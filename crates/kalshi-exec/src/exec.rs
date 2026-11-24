@@ -1715,3 +1715,217 @@ impl OperatorDesk {
         operator_resolve_on(&self.ledger, intent, res, operator, note)
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManualSettle {
+    Yes,
+    No,
+    Void,
+}
+
+impl ManualSettle {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ManualSettle::Yes => "yes",
+            ManualSettle::No => "no",
+            ManualSettle::Void => "void",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "yes" => Some(ManualSettle::Yes),
+            "no" => Some(ManualSettle::No),
+            "void" => Some(ManualSettle::Void),
+            _ => None,
+        }
+    }
+}
+
+impl OperatorDesk {
+    pub fn settle_manual(
+        &self,
+        market: &str,
+        result: ManualSettle,
+        operator: &str,
+        note: &str,
+    ) -> Result<f64> {
+        operator_settle_on(&self.ledger, market, result, operator, note)
+    }
+}
+
+fn operator_settle_on(
+    ledger: &Ledger,
+    market: &str,
+    result: ManualSettle,
+    operator: &str,
+    note: &str,
+) -> Result<f64> {
+    let bad = |m: String| Err(ExecError::Operator(m));
+    if operator.trim().is_empty() || note.trim().is_empty() {
+        return bad("操作者与原因都必须给".into());
+    }
+    let Some(halt) = ledger.halt()?.filter(|h| !h.is_empty()) else {
+        return bad("账本没有停机闩锁:人工结算只在停机状态下可用".into());
+    };
+    if ledger.settlement(market)?.is_some() {
+        return bad(format!("市场 {market} 已经结算过"));
+    }
+    let rows = ledger.rows_where("market=?", [market])?;
+    if let Some(r) = rows.iter().find(|r| r.is_active()) {
+        return bad(format!(
+            "市场 {market} 还有未了结的行 {}({}):先定终态",
+            r.intent, r.status
+        ));
+    }
+    let win = match result {
+        ManualSettle::Yes => Some("Up"),
+        ManualSettle::No => Some("Down"),
+        ManualSettle::Void => None,
+    };
+    let (mut pnl, mut held, mut legs) = (0.0f64, 0.0f64, 0usize);
+    let mut close_ts = None;
+    for r in &rows {
+        let m = r.matched_f64()?;
+        if m <= 0.0 {
+            continue;
+        }
+        let price = r
+            .avg_price
+            .as_deref()
+            .and_then(|s| s.trim().parse::<f64>().ok())
+            .filter(|p| p.is_finite());
+        let fee = match r.fee.as_deref() {
+            None | Some("") => Some(0.0),
+            Some(s) => s.trim().parse::<f64>().ok().filter(|f| f.is_finite()),
+        };
+        let (Some(price), Some(fee)) = (price, fee) else {
+            return bad(format!(
+                "意图号 {} 成交张数 > 0 但均价或手续费读不出,不结算",
+                r.intent
+            ));
+        };
+        if close_ts.is_none() {
+            close_ts = r
+                .decision_json()
+                .ok()
+                .and_then(|d| d.get("close_ts").and_then(Value::as_f64))
+                .filter(|c| c.is_finite());
+        }
+        legs += 1;
+        if win.is_none() {
+            continue;
+        }
+        if r.action.as_deref() == Some("buy") {
+            pnl -= m * price + fee;
+        } else {
+            pnl += m * price - fee;
+        }
+        if r.outcome.as_deref() == win {
+            held += if r.action.as_deref() == Some("buy") {
+                m
+            } else {
+                -m
+            };
+        }
+    }
+    if legs == 0 {
+        return bad(format!("市场 {market} 没有成交张数 > 0 的腿,不用结算"));
+    }
+    let Some(close_ts) = close_ts else {
+        return bad(format!(
+            "市场 {market} 的腿里读不出收盘时刻(decision.close_ts)"
+        ));
+    };
+    if win.is_some() {
+        pnl += 0.0f64.max(py_round_n(held, 6));
+    }
+    let pnl = py_round_n(pnl, 6);
+    let r = result.as_str();
+    let tx = ledger
+        .conn()
+        .unchecked_transaction()
+        .map_err(JournalError::from)?;
+    ledger.settle(market, close_ts, r, &Value::Null, pnl, "operator")?;
+    ledger.event(
+        None,
+        "operator_settle",
+        &json!({"operator": operator, "note": note, "market": market, "result": r, "pnl": pnl, "legs": legs, "halt": halt}),
+        None,
+    )?;
+    ledger.event(
+        None,
+        "settled",
+        &json!({"market": market, "result": r, "expiration_value": Value::Null, "pnl": pnl, "source": "operator"}),
+        None,
+    )?;
+    tx.commit().map_err(JournalError::from)?;
+    Ok(pnl)
+}
+
+pub fn void_refunds(ledger: &Ledger) -> Result<f64> {
+    let void: HashSet<String> = ledger
+        .settled()?
+        .into_iter()
+        .filter(|s| s.result.as_deref() == Some("void"))
+        .map(|s| s.market)
+        .collect();
+    if void.is_empty() {
+        return Ok(0.0);
+    }
+    let mut last_rec: HashMap<String, Value> = HashMap::new();
+    for ev in ledger.events()? {
+        if ev.kind == "reconcile" {
+            if let (Some(i), Ok(d)) = (ev.intent, kalshi_journal::py_json_loads(&ev.data)) {
+                let f_new = num_strict(&d, "fill").unwrap_or(f64::NEG_INFINITY);
+                let keep_old = last_rec.get(&i).is_some_and(|old| {
+                    num_strict(old, "fill").unwrap_or(f64::NEG_INFINITY) > f_new
+                });
+                if !keep_old {
+                    last_rec.insert(i, d);
+                }
+            }
+        }
+    }
+    let num = |d: &Value, k: &str| num_strict(d, k).ok();
+    let mut refund = 0.0f64;
+    for r in ledger.rows()? {
+        if !void.contains(&r.market) {
+            continue;
+        }
+        let buy = r.action.as_deref() != Some("sell");
+        let rec = last_rec.get(&r.intent);
+        let trade =
+            match rec.and_then(|d| Some((num(d, "fill")?, num(d, "cost")?, num(d, "fees")?))) {
+                Some((fill, cost, fees)) => {
+                    if buy {
+                        -(cost + fees)
+                    } else {
+                        fill - cost - fees
+                    }
+                }
+                None => {
+                    let m = r.matched_f64()?;
+                    if m <= 0.0 {
+                        continue;
+                    }
+                    let p = r
+                        .avg_price
+                        .as_deref()
+                        .and_then(|s| s.trim().parse::<f64>().ok())
+                        .unwrap_or(0.0);
+                    let f = r
+                        .fee
+                        .as_deref()
+                        .and_then(|s| s.trim().parse::<f64>().ok())
+                        .unwrap_or(0.0);
+                    if buy {
+                        -(m * p + f)
+                    } else {
+                        m * p - f
+                    }
+                }
+            };
+        refund -= trade;
+    }
+    Ok(refund)
+}

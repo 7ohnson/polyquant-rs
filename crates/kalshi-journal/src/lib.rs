@@ -493,6 +493,20 @@ impl Ledger {
         Ok(me)
     }
 
+    pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref().to_path_buf();
+        let db = Connection::open_with_flags(
+            &path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        check_columns(&db)?;
+        Ok(Ledger {
+            db,
+            path,
+            clock: Box::new(wall_clock),
+        })
+    }
+
     pub fn set_clock(&mut self, clock: impl Fn() -> f64 + Send + 'static) {
         self.clock = Box::new(clock);
     }

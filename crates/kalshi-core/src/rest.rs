@@ -104,10 +104,9 @@ pub fn strict_url(raw: &str, paths: &[&str]) -> std::result::Result<StrictUrl, S
         .trim_start_matches('[')
         .trim_end_matches(']')
         .to_string();
-    let loopback = host == "localhost"
-        || host
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback());
+    let loopback = host
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback());
     Ok(StrictUrl {
         scheme,
         host,
@@ -123,11 +122,14 @@ impl Rest {
             matches!(s.scheme.as_str(), "http" | "https"),
             "REST 基址只许 http / https"
         );
-        let mut b = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
-        if s.loopback {
-            b = b.no_proxy();
-        }
-        let http = b
+        anyhow::ensure!(
+            s.loopback || s.scheme == "https",
+            "REST 基址:非回环地址只许 https(主机 {})",
+            s.host
+        );
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
             .timeout(Duration::from_secs(10))
             .connect_timeout(Duration::from_secs(5))
             .pool_idle_timeout(Duration::from_secs(90))

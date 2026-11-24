@@ -620,3 +620,58 @@ fn old_ledger_missing_columns_refused() {
         Ok(_) => panic!("must refuse"),
     }
 }
+
+#[test]
+fn open_read_only_writes_nothing() {
+    let p = tmp_db();
+    assert!(Ledger::open_read_only(&p).is_err(), "不存在的账本不建");
+    assert!(!p.exists());
+    {
+        let l = Ledger::open(&p, "fp-1", "live").unwrap();
+        l.insert_order(&intent("i1", "Up", json!(5), 0.5), "live")
+            .unwrap();
+        l.set_halt("x").unwrap();
+    }
+    let snap = |p: &Path| {
+        let c = Connection::open(p).unwrap();
+        let meta: Vec<(String, String)> = c
+            .prepare("SELECT k, v FROM meta ORDER BY k")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let n: i64 = c
+            .query_row("SELECT count(*) FROM events", [], |r| r.get(0))
+            .unwrap();
+        (meta, n)
+    };
+    let before = snap(&p);
+    let r = Ledger::open_read_only(&p).unwrap();
+    assert_eq!(r.halt().unwrap().as_deref(), Some("x"));
+    assert_eq!(r.fingerprint().unwrap().as_deref(), Some("fp-1"));
+    assert_eq!(r.rows().unwrap().len(), 1);
+    assert!(r.set_meta("k", "v", false).is_err());
+    assert!(r.clear_halt().is_err());
+    assert!(r.event(None, "x", &json!({}), None).is_err());
+    drop(r);
+    assert_eq!(snap(&p), before);
+    let q = p.with_file_name("empty.sqlite");
+    Connection::open(&q)
+        .unwrap()
+        .execute_batch("CREATE TABLE t(x)")
+        .unwrap();
+    assert!(matches!(
+        Ledger::open_read_only(&q),
+        Err(JournalError::SchemaMismatch(_))
+    ));
+    let c = Connection::open(&q).unwrap();
+    let n: i64 = c
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type='table'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 1);
+}

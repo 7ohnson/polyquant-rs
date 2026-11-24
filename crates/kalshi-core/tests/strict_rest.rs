@@ -70,7 +70,8 @@ fn strict_url_table() {
         false,
     );
     ok("http://127.0.0.1:5555", "127.0.0.1", 5555, true);
-    ok("http://localhost:9", "localhost", 9, true);
+    ok("http://localhost:9", "localhost", 9, false);
+    ok("http://127.0.0.2:9", "127.0.0.2", 9, true);
     ok("http://[::1]:2", "::1", 2, true);
     ok("https://KALSHI.COM", "kalshi.com", 443, false);
     ok(
@@ -212,4 +213,34 @@ async fn strict_rest_rechecks_final_url() {
         Rest::new("http://127.0.0.1:1", None).unwrap().pinned(),
         None
     );
+}
+
+#[test]
+fn new_strict_requires_https_off_loopback() {
+    for u in [
+        "http://external-api.demo.kalshi.co",
+        "http://localhost:9",
+        "http://example.invalid:8080",
+    ] {
+        let e = Rest::new_strict(u, None)
+            .err()
+            .unwrap_or_else(|| panic!("应拒:{u}"));
+        assert!(e.to_string().contains("https"), "{u}: {e}");
+    }
+    assert!(Rest::new_strict("https://external-api.demo.kalshi.co", None).is_ok());
+    assert!(Rest::new_strict("http://127.0.0.1:1", None).is_ok());
+    assert!(Rest::new_strict("http://[::1]:1", None).is_ok());
+}
+
+#[tokio::test]
+async fn strict_rest_ignores_env_proxy() {
+    let (pp, np) = server(ok_body("{}"));
+    std::env::set_var("HTTPS_PROXY", format!("http://127.0.0.1:{pp}"));
+    let r = Rest::new_strict("https://example.invalid", None).unwrap();
+    assert!(r.get("/markets/X", &[], false).await.is_err());
+    assert_eq!(np.load(Ordering::SeqCst), 0, "严格客户端不应经过代理");
+    let old = Rest::new("https://example.invalid", None).unwrap();
+    let _ = old.get("/markets/X", &[], false).await;
+    std::env::remove_var("HTTPS_PROXY");
+    assert!(np.load(Ordering::SeqCst) >= 1, "对照:旧构造走环境代理");
 }
