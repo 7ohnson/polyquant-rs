@@ -46,10 +46,11 @@ async fn tick_and_poll_do_not_sleep_in_backoff() {
     assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
     assert_eq!(
         (rep.reconciled, rep.reconcile_failed, rep.deferred),
-        (0, 1, 1),
-        "第一个查单遇 429 记失败,第二个延到下一轮"
+        (0, 0, 2),
+        "第一个查单遇 429 不算失败、原样留到下一轮,第二个也延到下一轮"
     );
-    assert_eq!(e.pending_reconciles(), 2, "失败的排了重试,延后的留着");
+    assert_eq!(e.pending_reconciles(), 2, "两笔都留着");
+    assert!(events_of(&e, "reconcile_failed").is_empty(), "429 不计尝试");
     e.track_market("KXSOL15M-PAST", clock.wall() - 10.0);
     let t = Instant::now();
     let s = tokio::time::timeout(Duration::from_secs(3), e.poll_settlements())

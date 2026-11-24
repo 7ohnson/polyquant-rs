@@ -46,8 +46,14 @@ impl RateLimiter {
     }
 
     pub fn try_reserve(&mut self, now: f64) -> Result<(), f64> {
+        self.try_reserve_keep(now, 0)
+    }
+
+    pub fn try_reserve_keep(&mut self, now: f64, keep: u32) -> Result<(), f64> {
         let start = now.max(self.blocked_until).max(self.tat - self.tau);
-        let wait = start - now;
+        let last = self.tat.max(start) + self.interval * keep as f64 - self.tau;
+        let need = if keep == 0 { start } else { start.max(last) };
+        let wait = need - now;
         if wait > 1e-9 {
             return Err(wait);
         }
@@ -195,5 +201,18 @@ mod tests {
         l.on_429(1.0, Some(3.0), None);
         assert!((l.try_reserve(1.0).unwrap_err() - 3.0).abs() < 1e-9);
         assert!(l.try_reserve(4.0).is_ok());
+    }
+
+    #[test]
+    fn try_reserve_keep_leaves_tokens() {
+        let mut l = RateLimiter::default();
+        assert!(l.try_reserve_keep(0.0, 1).is_ok());
+        assert!(l.try_reserve_keep(0.0, 1).is_err());
+        assert!(l.try_reserve_keep(0.0, 0).is_ok());
+        assert!(l.try_reserve_keep(0.0, 0).is_err());
+        assert!(l.try_reserve_keep(0.5, 1).is_err());
+        assert!(l.try_reserve_keep(0.5, 0).is_ok());
+        assert!(l.try_reserve_keep(1.0, 1).is_err());
+        assert!(l.try_reserve_keep(1.5, 1).is_ok());
     }
 }

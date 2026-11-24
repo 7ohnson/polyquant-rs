@@ -671,6 +671,85 @@ impl Ledger {
         Ok(())
     }
 
+    pub fn update_order_guarded(
+        &self,
+        intent: &str,
+        expect_status: &[OrderStatus],
+        max_matched: Option<f64>,
+        status: OrderStatus,
+        fields: &[OrderSet],
+        audit: Option<(&str, &Value)>,
+    ) -> Result<bool> {
+        if expect_status.is_empty() {
+            return Err(JournalError::BadInput(
+                "update_order_guarded 没给期望状态".into(),
+            ));
+        }
+        if let Some(m) = max_matched {
+            finite("update_order_guarded max_matched", m)?;
+        }
+        let status = status.as_str();
+        for (i, f) in fields.iter().enumerate() {
+            let col = f.field();
+            if fields[..i].iter().any(|g| g.field() == col) {
+                return Err(JournalError::BadInput(format!(
+                    "update_order 字段重复: {}",
+                    col.column()
+                )));
+            }
+            f.check()?;
+        }
+        let sets: String = fields
+            .iter()
+            .map(|f| format!(",{}=?", f.field().column()))
+            .collect();
+        let mut vals: Vec<Option<String>> =
+            Vec::with_capacity(fields.len() + 2 + expect_status.len());
+        vals.push(Some(status.to_string()));
+        for f in fields {
+            vals.push(f.column_text());
+        }
+        vals.push(Some(intent.to_string()));
+        for st in expect_status {
+            vals.push(Some(st.as_str().to_string()));
+        }
+        let qs = vec!["?"; expect_status.len()].join(",");
+        let mut guard = format!(" AND status IN ({qs})");
+        if let Some(m) = max_matched {
+            guard.push_str(" AND CAST(COALESCE(matched, '0') AS REAL) <= ?");
+            vals.push(Some(format!("{}", m + 1e-9)));
+        }
+        let mut data = Map::new();
+        for f in fields {
+            data.insert(
+                f.field().column().to_string(),
+                Value::String(f.event_text()),
+            );
+        }
+        let at = self.now();
+        let tx = self.db.unchecked_transaction()?;
+        let n = tx.execute(
+            &format!("UPDATE orders SET status=?{sets} WHERE intent=?{guard}"),
+            rusqlite::params_from_iter(vals.iter()),
+        )?;
+        if n == 0 {
+            drop(tx);
+            return Ok(false);
+        }
+        if let Some((kind, d)) = audit {
+            tx.execute(
+                "INSERT INTO events(at,intent,kind,data) VALUES(?,?,?,?)",
+                params![at, intent, kind, py_json_dumps(d)],
+            )?;
+        }
+        tx.execute(
+            "INSERT INTO events(at,intent,kind,data) VALUES(?,?,?,?)",
+            params![at, intent, status, py_json_dumps(&Value::Object(data))],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
     pub fn correct_fee(&self, intent: &str, fee_text: &str, fee: f64) -> Result<usize> {
         let fee = finite("correct_fee fee", fee)?;
         match py_float_parse(fee_text) {

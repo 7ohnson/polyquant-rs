@@ -607,6 +607,7 @@ pub struct ExState {
     pub get_hold_for: Duration,
     pub dup_reject_only_open: bool,
     pub extra_fills: Vec<Value>,
+    pub orders_page_size: usize,
 }
 
 #[derive(Default)]
@@ -853,7 +854,8 @@ impl FakeExchange {
                 if let Some(raw) = self.with(|st| st.raw_list_orders.get(ticker).cloned()) {
                     return full(200, raw);
                 }
-                let list: Vec<Value> = self.with(|st| {
+                let start: usize = q.get("cursor").and_then(|c| c.parse().ok()).unwrap_or(0);
+                let (list, next) = self.with(|st| {
                     let mut out = Vec::new();
                     for o in st.orders.iter_mut().filter(|o| o.ticker == ticker) {
                         if o.hidden_reads > 0 {
@@ -862,9 +864,19 @@ impl FakeExchange {
                         }
                         out.push(Self::order_json(o, o.fill_c));
                     }
-                    out
+                    let n = st.orders_page_size;
+                    if n == 0 {
+                        return (out, String::new());
+                    }
+                    let page: Vec<Value> = out.iter().skip(start).take(n).cloned().collect();
+                    let next = if start + n < out.len() {
+                        (start + n).to_string()
+                    } else {
+                        String::new()
+                    };
+                    (page, next)
                 });
-                full(200, json!({"orders": list, "cursor": ""}).to_string())
+                full(200, json!({"orders": list, "cursor": next}).to_string())
             }
             ("GET", "/portfolio/fills") => {
                 let ticker = q.get("ticker").copied().unwrap_or("");

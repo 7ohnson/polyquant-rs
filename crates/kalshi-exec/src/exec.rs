@@ -1,4 +1,4 @@
-use crate::api::{id_ok, trunc, Api, CallError};
+use crate::api::{id_ok, trunc, Api, CallError, Pace};
 use crate::clock::Clock;
 use crate::limiter::RateLimiter;
 use crate::parse::{
@@ -15,6 +15,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub const EPS: f64 = 1e-9;
+
+const TRACK: Pace = Pace::Now { keep: 0 };
 
 #[derive(Debug, Clone)]
 pub struct ExecConfig {
@@ -244,6 +246,7 @@ pub struct Executor {
     unknowns: BTreeMap<String, Unknown>,
     markets: BTreeMap<String, f64>,
     settled_local: HashSet<String>,
+    settle_polled: HashMap<String, f64>,
     sent: HashSet<String>,
     counters: Counters,
     recovered: bool,
@@ -272,6 +275,7 @@ impl Executor {
             unknowns: BTreeMap::new(),
             markets: BTreeMap::new(),
             settled_local: HashSet::new(),
+            settle_polled: HashMap::new(),
             sent: HashSet::new(),
             counters: Counters::default(),
             recovered: false,
@@ -321,6 +325,12 @@ impl Executor {
     pub fn track_market(&mut self, ticker: &str, close_ts: f64) {
         if close_ts.is_finite() {
             self.markets.insert(ticker.to_string(), close_ts);
+        }
+    }
+
+    fn bg_pace(&self) -> Pace {
+        Pace::Now {
+            keep: u32::from(!self.unknowns.is_empty()),
         }
     }
 
@@ -661,6 +671,23 @@ impl Executor {
             dropped: self.drop_inactive_tracking()?,
             ..TickReport::default()
         };
+        let intents: Vec<String> = self.unknowns.keys().cloned().collect();
+        for intent in intents {
+            let now = self.clock.mono();
+            let Some(u) = self.unknowns.get(&intent) else {
+                continue;
+            };
+            if u.last_check
+                .is_some_and(|t| now - t < self.cfg.unknown_poll_s)
+            {
+                continue;
+            }
+            match self.resolve(&intent).await? {
+                Step::Done => rep.resolved += 1,
+                Step::Pending => {}
+                Step::Deferred => break,
+            }
+        }
         let now = self.clock.mono();
         let (due, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.reconciles)
             .into_iter()
@@ -686,25 +713,6 @@ impl Executor {
                     self.reconciles.push(rc);
                     self.reconciles.extend(due);
                     return Err(e);
-                }
-            }
-        }
-        if !deferred {
-            let intents: Vec<String> = self.unknowns.keys().cloned().collect();
-            for intent in intents {
-                let now = self.clock.mono();
-                let Some(u) = self.unknowns.get(&intent) else {
-                    continue;
-                };
-                if u.last_check
-                    .is_some_and(|t| now - t < self.cfg.unknown_poll_s)
-                {
-                    continue;
-                }
-                match self.resolve(&intent).await? {
-                    Step::Done => rep.resolved += 1,
-                    Step::Pending => {}
-                    Step::Deferred => break,
                 }
             }
         }
@@ -747,8 +755,9 @@ impl Executor {
     }
 
     async fn reconcile(&mut self, rc: &Rec) -> Result<Step> {
-        match self.api.get_order_w(&rc.oid, false).await {
-            Err(CallError::Deferred(_)) => Ok(Step::Deferred),
+        let pace = self.bg_pace();
+        match self.api.get_order_w(&rc.oid, pace).await {
+            Err(CallError::Deferred(_)) | Err(CallError::RateLimited(_)) => Ok(Step::Deferred),
             Err(e) => self.reconcile_err(rc, &e.to_string()),
             Ok(v) => {
                 let o = match v.get("order") {
@@ -881,7 +890,7 @@ impl Executor {
             e.last_check = Some(now);
         }
         let found: std::result::Result<Option<Value>, CallError> = match u.order_id.as_deref() {
-            Some(oid) => match self.api.get_order_w(oid, false).await {
+            Some(oid) => match self.api.get_order_w(oid, TRACK).await {
                 Ok(v) => match v.get("order") {
                     Some(o) if o.is_object() => Ok(Some(o.clone())),
                     _ => Err(CallError::BadJson("查单响应不是 {\"order\": {…}}".into())),
@@ -1026,7 +1035,7 @@ impl Executor {
             }
             let (items, next) = match self
                 .api
-                .list_w(path, key, ticker, pg.cursor.as_deref(), false)
+                .list_w(path, key, ticker, pg.cursor.as_deref(), TRACK)
                 .await
             {
                 Ok(x) => x,
@@ -1241,14 +1250,25 @@ impl Executor {
             })
             .map(|(m, c)| (m.clone(), *c))
             .collect();
-        due.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let last = |m: &str| {
+            self.settle_polled
+                .get(m)
+                .copied()
+                .unwrap_or(f64::NEG_INFINITY)
+        };
+        due.sort_by(|a, b| last(&a.0).total_cmp(&last(&b.0)).then(a.1.total_cmp(&b.1)));
         let mut out = Vec::new();
         for (m, close_ts) in due.into_iter().take(self.cfg.settle_max_per_poll) {
             if self.ledger.settlement(&m)?.is_some() {
                 self.settled_local.insert(m);
                 continue;
             }
-            let r = match self.api.market_w(&m, false).await {
+            let pace = self.bg_pace();
+            let r = self.api.market_w(&m, pace).await;
+            if !matches!(r, Err(CallError::Deferred(_))) {
+                self.settle_polled.insert(m.clone(), self.clock.mono());
+            }
+            let r = match r {
                 Ok(r) => r,
                 Err(CallError::RateLimited(_)) => {
                     self.counters.settle_429 += 1;
@@ -1359,7 +1379,8 @@ impl Executor {
     }
 
     pub async fn balance(&mut self) -> std::result::Result<Balance, CallError> {
-        let r = self.api.balance_w(self.cfg.shard_index, false).await;
+        let pace = self.bg_pace();
+        let r = self.api.balance_w(self.cfg.shard_index, pace).await;
         if matches!(&r, Err(e) if !matches!(e, CallError::Deferred(_))) {
             self.counters.balance_errors += 1;
         }
@@ -1397,7 +1418,13 @@ pub fn exchange_cash_flow(ledger: &Ledger) -> Result<CashFlow> {
     for ev in ledger.events()? {
         if ev.kind == "reconcile" {
             if let (Some(i), Ok(d)) = (ev.intent, kalshi_journal::py_json_loads(&ev.data)) {
-                last_rec.insert(i, d);
+                let f_new = num_strict(&d, "fill").unwrap_or(f64::NEG_INFINITY);
+                let keep_old = last_rec.get(&i).is_some_and(|old| {
+                    num_strict(old, "fill").unwrap_or(f64::NEG_INFINITY) > f_new
+                });
+                if !keep_old {
+                    last_rec.insert(i, d);
+                }
             }
         }
     }
@@ -1530,6 +1557,16 @@ fn apply_result_on(
 pub const MAX_FEE_PER_SHARE: f64 = 0.0175;
 pub const FEE_SLACK: f64 = 0.01;
 
+pub const OPERATOR_QTY_TOL: f64 = 1e-6;
+
+fn operator_can_resolve(ledger: &Ledger, row: &OrderRow) -> Result<bool> {
+    Ok(match row.status_enum() {
+        Some(OrderStatus::Unknown) => true,
+        Some(OrderStatus::Open) => ledger.halt()?.as_deref() == Some("open_order_unresolved"),
+        _ => false,
+    })
+}
+
 fn operator_resolve_on(
     ledger: &Ledger,
     intent: &str,
@@ -1544,21 +1581,27 @@ fn operator_resolve_on(
     let Some(row) = ledger.rows_where("intent=?", [intent])?.into_iter().next() else {
         return bad(format!("账本里没有意图号 {intent}"));
     };
-    if row.status_enum() != Some(OrderStatus::Unknown) {
+    if !operator_can_resolve(ledger, &row)? {
         return bad(format!(
-            "意图号 {intent} 的状态是 {},不是 UNKNOWN",
+            "意图号 {intent} 的状态是 {}:只收 UNKNOWN 行,或账本因挂单未决(open_order_unresolved)停机时的 OPEN 行",
             row.status
         ));
     }
+    let expect = row.status_enum().unwrap_or(OrderStatus::Unknown);
     let shares = row_shares(&row);
     let m0 = row.matched_f64().unwrap_or(0.0);
     let cid = client_order_id(intent);
-    let (status, detail) = match &res {
+    let (status, detail, fields, max_matched) = match &res {
         ManualResolution::NotPlaced => {
             if m0 > 0.0 {
                 return bad(format!("账本已记成交 {m0},不能判成没下"));
             }
-            (OrderStatus::Cancelled, json!({"kind": "not_placed"}))
+            (
+                OrderStatus::Cancelled,
+                json!({"kind": "not_placed"}),
+                Vec::new(),
+                0.0,
+            )
         }
         ManualResolution::Executed {
             matched,
@@ -1570,9 +1613,10 @@ fn operator_resolve_on(
             if !(m.is_finite() && p.is_finite() && f.is_finite()) {
                 return bad("成交量 / 均价 / 费必须是有限数".into());
             }
-            if m > shares + EPS {
+            if m > shares + OPERATOR_QTY_TOL {
                 return bad(format!("成交量 {m} 超过下单张数 {shares}"));
             }
+            let m = m.min(shares);
             if m <= 0.0 || m + EPS < m0 {
                 return bad(format!("成交量 {m} 须在 ({m0}, {shares}] 内"));
             }
@@ -1594,31 +1638,37 @@ fn operator_resolve_on(
             } else {
                 OrderStatus::Cancelled
             };
+            let oid = order_id.clone().or(row.order_id.clone());
+            let charge = py_round_n(m * p + f, 6);
             (
                 st,
                 json!({"kind": "executed", "matched": m, "avg_price": p, "fee": f, "order_id": order_id}),
+                vec![
+                    OrderSet::OrderId(oid),
+                    OrderSet::Matched(PyNum::Float(m)),
+                    OrderSet::AvgPrice(Some(PyNum::Float(p))),
+                    OrderSet::Fee(Some(PyNum::Float(f))),
+                    OrderSet::Charge(PyNum::Float(charge)),
+                ],
+                m,
             )
         }
     };
-    ledger.event(
-        Some(intent),
-        "operator_resolve",
-        &json!({"operator": operator, "note": note, "client_id": cid, "resolution": detail}),
-        None,
+    let audit = json!({"operator": operator, "note": note, "client_id": cid, "from_status": row.status,
+                       "resolution": detail});
+    let done = ledger.update_order_guarded(
+        intent,
+        &[expect],
+        Some(max_matched),
+        status,
+        &fields,
+        Some(("operator_resolve", &audit)),
     )?;
-    match res {
-        ManualResolution::NotPlaced => {
-            ledger.update_order(intent, status, &[])?;
-        }
-        ManualResolution::Executed {
-            matched,
-            avg_price,
-            fee,
-            order_id,
-        } => {
-            let oid = order_id.or(row.order_id.clone());
-            apply_result_on(ledger, intent, status, oid, matched, Some(avg_price), fee)?;
-        }
+    if !done {
+        return bad(format!(
+            "意图号 {intent} 的行已被别处改过(状态不再是 {},或已记成交超过 {max_matched}),没有写入;请重新查看",
+            expect.as_str()
+        ));
     }
     Ok(status)
 }
@@ -1640,6 +1690,19 @@ impl OperatorDesk {
         Ok(self
             .ledger
             .rows_with_status(&[OrderStatus::Unknown.as_str()])?)
+    }
+
+    pub fn resolvable_rows(&self) -> Result<Vec<OrderRow>> {
+        let mut out = Vec::new();
+        for r in self
+            .ledger
+            .rows_with_status(&[OrderStatus::Unknown.as_str(), OrderStatus::Open.as_str()])?
+        {
+            if operator_can_resolve(&self.ledger, &r)? {
+                out.push(r);
+            }
+        }
+        Ok(out)
     }
 
     pub fn resolve(

@@ -8,6 +8,12 @@ use serde_json::{Map, Value};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Pace {
+    Wait,
+    Now { keep: u32 },
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum CallError {
     Http { code: u16, text: String },
@@ -104,7 +110,7 @@ impl Api {
         query: &[(&str, &str)],
         body: Option<&[u8]>,
     ) -> Result<Value, CallError> {
-        self.call_w(method, path, query, body, true).await
+        self.call_w(method, path, query, body, Pace::Wait).await
     }
 
     pub(crate) async fn call_w(
@@ -113,21 +119,21 @@ impl Api {
         path: &str,
         query: &[(&str, &str)],
         body: Option<&[u8]>,
-        wait: bool,
+        pace: Pace,
     ) -> Result<Value, CallError> {
         let is_get = method == "GET";
         if is_get {
             let now = self.clock.mono();
-            if wait {
-                let w = self.with_limiter(|l| l.reserve(now)).unwrap_or(0.0);
-                if w > 0.0 {
-                    self.clock.sleep(w).await;
-                }
-            } else {
-                match self.with_limiter(|l| l.try_reserve(now)) {
+            if let Pace::Now { keep } = pace {
+                match self.with_limiter(|l| l.try_reserve_keep(now, keep)) {
                     Some(Ok(())) => {}
                     Some(Err(left)) => return Err(CallError::Deferred(left)),
                     None => return Err(CallError::NotSent("限流器锁坏了".into())),
+                }
+            } else {
+                let w = self.with_limiter(|l| l.reserve(now)).unwrap_or(0.0);
+                if w > 0.0 {
+                    self.clock.sleep(w).await;
                 }
             }
         }
@@ -171,10 +177,10 @@ impl Api {
     }
 
     pub async fn get_order(&self, order_id: &str) -> Result<Value, CallError> {
-        self.get_order_w(order_id, true).await
+        self.get_order_w(order_id, Pace::Wait).await
     }
 
-    pub(crate) async fn get_order_w(&self, order_id: &str, wait: bool) -> Result<Value, CallError> {
+    pub(crate) async fn get_order_w(&self, order_id: &str, pace: Pace) -> Result<Value, CallError> {
         if !id_ok(order_id) {
             return Err(CallError::NotSent(format!("单号不合格: {order_id:?}")));
         }
@@ -183,7 +189,7 @@ impl Api {
             &format!("/portfolio/orders/{order_id}"),
             &[],
             None,
-            wait,
+            pace,
         )
         .await
     }
@@ -193,7 +199,7 @@ impl Api {
         ticker: &str,
         cursor: Option<&str>,
     ) -> Result<(Vec<Value>, Option<String>), CallError> {
-        self.list_w("/portfolio/orders", "orders", ticker, cursor, true)
+        self.list_w("/portfolio/orders", "orders", ticker, cursor, Pace::Wait)
             .await
     }
 
@@ -202,7 +208,7 @@ impl Api {
         ticker: &str,
         cursor: Option<&str>,
     ) -> Result<(Vec<Value>, Option<String>), CallError> {
-        self.list_w("/portfolio/fills", "fills", ticker, cursor, true)
+        self.list_w("/portfolio/fills", "fills", ticker, cursor, Pace::Wait)
             .await
     }
 
@@ -212,7 +218,7 @@ impl Api {
         key: &str,
         ticker: &str,
         cursor: Option<&str>,
-        wait: bool,
+        pace: Pace,
     ) -> Result<(Vec<Value>, Option<String>), CallError> {
         if !ticker_ok(ticker) {
             return Err(CallError::NotSent(format!("ticker 不合格: {ticker:?}")));
@@ -221,7 +227,7 @@ impl Api {
         if let Some(c) = cursor.filter(|c| !c.is_empty()) {
             q.push(("cursor", c));
         }
-        let v = self.call_w("GET", path, &q, None, wait).await?;
+        let v = self.call_w("GET", path, &q, None, pace).await?;
         let items = match v.get(key) {
             Some(Value::Array(a)) => a.clone(),
             _ => {
@@ -261,30 +267,30 @@ impl Api {
     }
 
     pub async fn balance(&self, shard_index: Option<i64>) -> Result<Balance, CallError> {
-        self.balance_w(shard_index, true).await
+        self.balance_w(shard_index, Pace::Wait).await
     }
 
     pub(crate) async fn balance_w(
         &self,
         shard_index: Option<i64>,
-        wait: bool,
+        pace: Pace,
     ) -> Result<Balance, CallError> {
         let v = self
-            .call_w("GET", "/portfolio/balance", &[], None, wait)
+            .call_w("GET", "/portfolio/balance", &[], None, pace)
             .await?;
         parse_balance(&v, shard_index).map_err(CallError::BadJson)
     }
 
     pub async fn market(&self, ticker: &str) -> Result<Value, CallError> {
-        self.market_w(ticker, true).await
+        self.market_w(ticker, Pace::Wait).await
     }
 
-    pub(crate) async fn market_w(&self, ticker: &str, wait: bool) -> Result<Value, CallError> {
+    pub(crate) async fn market_w(&self, ticker: &str, pace: Pace) -> Result<Value, CallError> {
         if !ticker_ok(ticker) {
             return Err(CallError::NotSent(format!("ticker 不合格: {ticker:?}")));
         }
         let v = self
-            .call_w("GET", &format!("/markets/{ticker}"), &[], None, wait)
+            .call_w("GET", &format!("/markets/{ticker}"), &[], None, pace)
             .await?;
         Ok(v.get("market")
             .cloned()
