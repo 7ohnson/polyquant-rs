@@ -136,11 +136,11 @@ fn order_text_formats_match_python() {
         "i1",
         OrderStatus::Filled,
         &[
-            (OrderField::OrderId, Value::Null),
-            (OrderField::Matched, json!(3.0)),
-            (OrderField::AvgPrice, json!(0.54)),
-            (OrderField::Fee, json!(0.08)),
-            (OrderField::Charge, json!(py_round_n(3.0 * 0.54 + 0.08, 6))),
+            OrderSet::OrderId(None),
+            OrderSet::Matched(PyNum::Float(3.0)),
+            OrderSet::AvgPrice(Some(PyNum::Float(0.54))),
+            OrderSet::Fee(Some(PyNum::Float(0.08))),
+            OrderSet::Charge(PyNum::Float(py_round_n(3.0 * 0.54 + 0.08, 6))),
         ],
     )
     .unwrap();
@@ -183,13 +183,13 @@ fn update_order_untouched_columns_and_duplicates() {
     l.update_order(
         "i1",
         OrderStatus::Open,
-        &[(OrderField::OrderId, json!("ord-1"))],
+        &[OrderSet::OrderId(Some("ord-1".into()))],
     )
     .unwrap();
     l.update_order(
         "i1",
         OrderStatus::Cancelled,
-        &[(OrderField::Matched, json!(0))],
+        &[OrderSet::Matched(PyNum::Int(0))],
     )
     .unwrap();
     let r = &l.rows().unwrap()[0];
@@ -206,7 +206,10 @@ fn update_order_untouched_columns_and_duplicates() {
         l.update_order(
             "i1",
             OrderStatus::Rejected,
-            &[(OrderField::Fee, json!(1)), (OrderField::Fee, json!(2))]
+            &[
+                OrderSet::Fee(Some(PyNum::Int(1))),
+                OrderSet::Fee(Some(PyNum::Int(2)))
+            ]
         ),
         Err(JournalError::BadInput(_))
     ));
@@ -254,12 +257,16 @@ fn restore_view_skips_settled_and_counts_partials() {
     for it in [&a, &b, &c] {
         l.insert_order(it, "live").unwrap();
     }
-    l.update_order("a", OrderStatus::Filled, &[(OrderField::Matched, json!(5))])
-        .unwrap();
+    l.update_order(
+        "a",
+        OrderStatus::Filled,
+        &[OrderSet::Matched(PyNum::Int(5))],
+    )
+    .unwrap();
     l.update_order(
         "b",
         OrderStatus::Cancelled,
-        &[(OrderField::Matched, json!(2.0))],
+        &[OrderSet::Matched(PyNum::Float(2.0))],
     )
     .unwrap();
     l.update_order("c", OrderStatus::Unknown, &[]).unwrap();
@@ -298,9 +305,15 @@ fn fills_and_shadow_legs() {
         .query_row("SELECT payload FROM fills", [], |r| r.get(0))
         .unwrap();
     assert_eq!(payload, r#"{"trade_id": "t1", "count": 2}"#);
-    let leg = obj(
-        json!({"side": "Up", "at": 1800000000.0, "shares": 1, "matched": 1.0, "price": null, "fee": 0.0}),
-    );
+    let leg = ShadowLeg {
+        side: Some("Up".into()),
+        at: Some(1800000000.0),
+        shares: PyNum::Int(1),
+        matched: PyNum::Float(1.0),
+        price: None,
+        fee: PyNum::Float(0.0),
+        extra: obj(json!({"q": 0.71})),
+    };
     l.add_shadow_leg("M1", "midband_early", &leg).unwrap();
     l.settle_shadow_leg("M1", "midband_early", "yes", 0.98)
         .unwrap();
@@ -317,8 +330,112 @@ fn fills_and_shadow_legs() {
     assert_eq!(row.2, "1");
     assert_eq!(
         row.3,
-        r#"{"side": "Up", "at": 1800000000.0, "shares": 1, "matched": 1.0, "price": null, "fee": 0.0}"#
+        r#"{"side": "Up", "at": 1800000000.0, "shares": 1, "matched": 1.0, "price": null, "fee": 0.0, "q": 0.71}"#
     );
+}
+
+#[test]
+fn shadow_leg_rejects_non_finite_and_key_clash() {
+    let p = tmp_db();
+    let l = Ledger::open(&p, "fp1", "live").unwrap();
+    let base = ShadowLeg {
+        side: Some("Down".into()),
+        at: Some(1800000000.5),
+        shares: PyNum::Int(1),
+        matched: PyNum::Float(1.0),
+        price: Some(PyNum::Float(0.52)),
+        fee: PyNum::Float(0.02),
+        extra: Map::new(),
+    };
+    let bad = |leg: ShadowLeg| {
+        let r = l.add_shadow_leg("M", "t", &leg);
+        assert!(matches!(r, Err(JournalError::BadInput(_))), "{leg:?}");
+    };
+    bad(ShadowLeg {
+        at: Some(f64::NAN),
+        ..base.clone()
+    });
+    bad(ShadowLeg {
+        shares: PyNum::Float(f64::INFINITY),
+        ..base.clone()
+    });
+    bad(ShadowLeg {
+        matched: PyNum::Float(f64::NAN),
+        ..base.clone()
+    });
+    bad(ShadowLeg {
+        price: Some(PyNum::Float(f64::NAN)),
+        ..base.clone()
+    });
+    bad(ShadowLeg {
+        fee: PyNum::Float(f64::NAN),
+        ..base.clone()
+    });
+    bad(ShadowLeg {
+        extra: obj(json!({"price": 1})),
+        ..base.clone()
+    });
+    let n: i64 = l
+        .conn()
+        .query_row("SELECT COUNT(*) FROM shadow_legs", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, 0);
+    l.add_shadow_leg("M", "t", &base).unwrap();
+}
+
+#[test]
+fn correct_fee_matches_python_sql_and_validates() {
+    let p = tmp_db();
+    let mut l = Ledger::open(&p, "fp1", "live").unwrap();
+    l.set_clock(|| 1800000123.5);
+    l.insert_order(&intent("a", "Up", json!(5), 0.55), "live")
+        .unwrap();
+    l.update_order(
+        "a",
+        OrderStatus::Filled,
+        &[
+            OrderSet::Matched(PyNum::Float(5.0)),
+            OrderSet::AvgPrice(Some(PyNum::Float(0.55))),
+            OrderSet::Fee(Some(PyNum::Float(0.09))),
+            OrderSet::Charge(PyNum::Float(2.84)),
+        ],
+    )
+    .unwrap();
+    let ev = l.events().unwrap().len();
+    assert_eq!(l.correct_fee("a", "0.0800", 0.08).unwrap(), 1);
+    let r = &l.rows().unwrap()[0];
+    assert_eq!(r.fee.as_deref(), Some("0.0800"));
+    assert_eq!(r.charge.as_deref(), Some("2.83"));
+    assert_eq!(r.status, "FILLED");
+    assert_eq!(l.events().unwrap().len(), ev, "不写事件");
+    assert_eq!(l.correct_fee("nope", "0.01", 0.01).unwrap(), 0);
+    for (txt, fee) in [
+        ("nan", f64::NAN),
+        ("inf", f64::INFINITY),
+        ("0.02", 0.03),
+        ("abc", 0.02),
+        ("", 0.0),
+    ] {
+        assert!(
+            matches!(l.correct_fee("a", txt, fee), Err(JournalError::BadInput(_))),
+            "{txt} {fee}"
+        );
+    }
+    assert_eq!(l.rows().unwrap()[0].fee.as_deref(), Some("0.0800"));
+    assert!(CORRECT_FEE_SQL.contains("COALESCE(avg_price, '0')"));
+}
+
+#[test]
+fn column_check_is_case_insensitive() {
+    let p = tmp_db();
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    {
+        let c = Connection::open(&p).unwrap();
+        c.execute_batch("CREATE TABLE META(K TEXT PRIMARY KEY, V TEXT NOT NULL);")
+            .unwrap();
+    }
+    let l = Ledger::open(&p, "fp1", "live").unwrap();
+    assert_eq!(l.fingerprint().unwrap().as_deref(), Some("fp1"));
 }
 
 #[test]
@@ -355,30 +472,37 @@ fn update_order_value_validation() {
     let l = Ledger::open(&p, "fp1", "live").unwrap();
     l.insert_order(&intent("i1", "Up", json!(5), 0.5), "live")
         .unwrap();
-    let bad = |f: OrderField, v: Value| {
-        let r = l.update_order("i1", OrderStatus::Filled, &[(f, v.clone())]);
-        assert!(matches!(r, Err(JournalError::BadInput(_))), "{f:?} {v}");
+    let bad = |f: OrderSet| {
+        let r = l.update_order("i1", OrderStatus::Filled, std::slice::from_ref(&f));
+        assert!(matches!(r, Err(JournalError::BadInput(_))), "{f:?}");
     };
-    bad(OrderField::Matched, Value::Null);
-    bad(OrderField::Charge, Value::Null);
-    bad(OrderField::Matched, json!("5"));
-    bad(OrderField::AvgPrice, json!("0.5"));
-    bad(OrderField::Fee, json!([1]));
-    bad(OrderField::OrderId, json!(5));
+    bad(OrderSet::Matched(PyNum::Float(f64::NAN)));
+    bad(OrderSet::Charge(PyNum::Float(f64::INFINITY)));
+    bad(OrderSet::AvgPrice(Some(PyNum::Float(f64::NAN))));
+    bad(OrderSet::Fee(Some(PyNum::Float(f64::NEG_INFINITY))));
     assert_eq!(l.rows().unwrap()[0].status, "PREPARING");
     assert!(l.events().unwrap().is_empty());
     l.update_order(
         "i1",
         OrderStatus::Cancelled,
         &[
-            (OrderField::Matched, json!(0.0)),
-            (OrderField::AvgPrice, Value::Null),
-            (OrderField::Fee, Value::Null),
+            OrderSet::Matched(PyNum::Float(0.0)),
+            OrderSet::AvgPrice(None),
+            OrderSet::Fee(None),
+            OrderSet::Charge(PyNum::Int(0)),
         ],
     )
     .unwrap();
     let r = &l.rows().unwrap()[0];
     assert_eq!((r.avg_price.as_deref(), r.fee.as_deref()), (None, None));
+    assert_eq!(
+        (r.matched.as_deref(), r.charge.as_deref()),
+        (Some("0.0"), Some("0"))
+    );
+    assert_eq!(
+        l.events().unwrap()[0].data,
+        r#"{"matched": "0.0", "avg_price": "None", "fee": "None", "charge": "0"}"#
+    );
 }
 
 #[test]
@@ -407,7 +531,7 @@ fn duplicate_intent_and_order_id_collision() {
     l.update_order(
         "a",
         OrderStatus::Open,
-        &[(OrderField::OrderId, json!("o-1"))],
+        &[OrderSet::OrderId(Some("o-1".into()))],
     )
     .unwrap();
     let before = l.rows().unwrap();
@@ -421,8 +545,8 @@ fn duplicate_intent_and_order_id_collision() {
             "b",
             OrderStatus::Filled,
             &[
-                (OrderField::OrderId, json!("o-1")),
-                (OrderField::Matched, json!(3))
+                OrderSet::OrderId(Some("o-1".into())),
+                OrderSet::Matched(PyNum::Int(3))
             ]
         ),
         Err(JournalError::Sqlite(_))

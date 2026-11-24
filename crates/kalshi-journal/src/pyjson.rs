@@ -22,7 +22,7 @@ struct Parser<'a> {
     i: usize,
 }
 
-const MAX_DEPTH: usize = 512;
+const MAX_DEPTH: usize = 64;
 
 impl Parser<'_> {
     fn ws(&mut self) {
@@ -45,11 +45,9 @@ impl Parser<'_> {
     }
 
     fn value(&mut self, depth: usize) -> Result<Value, String> {
-        if depth > MAX_DEPTH {
-            return self.err("嵌套太深");
-        }
         match self.b.get(self.i) {
             None => self.err("意外结束"),
+            Some(b'{' | b'[') if depth >= MAX_DEPTH => self.err("嵌套超过 64 层"),
             Some(b'{') => self.object(depth),
             Some(b'[') => self.array(depth),
             Some(b'"') => Ok(Value::String(self.string()?)),
@@ -332,6 +330,18 @@ mod tests {
             py_json_dumps(&v),
             r#"{"ts": 1702101230.3037345, "q": 0.9862504999999999, "n": 5, "neg": 0, "e": 100000.0, "x": [1.5e-07, -0.0]}"#
         );
+    }
+
+    #[test]
+    fn loads_depth_limit_64() {
+        let ok = format!("{}{}", "[".repeat(64), "]".repeat(64));
+        assert!(py_json_loads(&ok).is_ok());
+        let deep = format!("{}{}", "[".repeat(65), "]".repeat(65));
+        assert!(py_json_loads(&deep).is_err());
+        let deep_obj = format!("{}1{}", "{\"a\": ".repeat(65), "}".repeat(65));
+        assert!(py_json_loads(&deep_obj).is_err());
+        let huge = "[".repeat(1_000_000);
+        assert!(py_json_loads(&huge).is_err());
     }
 
     #[test]

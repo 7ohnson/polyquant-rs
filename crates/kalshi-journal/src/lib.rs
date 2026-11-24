@@ -106,6 +106,111 @@ pub const TABLE_COLUMNS: [(&str, &[&str]); 6] = [
     ),
 ];
 
+pub const CORRECT_FEE_SQL: &str = "UPDATE orders SET fee=?, charge=CAST(CAST(matched AS REAL) * CAST(COALESCE(avg_price, '0') AS REAL) + ? AS TEXT) WHERE intent=?";
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PyNum {
+    Int(i64),
+    Float(f64),
+}
+
+impl PyNum {
+    pub fn py_str(self) -> String {
+        match self {
+            PyNum::Int(i) => i.to_string(),
+            PyNum::Float(x) => py_float_repr(x),
+        }
+    }
+
+    pub fn as_f64(self) -> f64 {
+        match self {
+            PyNum::Int(i) => i as f64,
+            PyNum::Float(x) => x,
+        }
+    }
+
+    fn check(self, what: &str) -> Result<()> {
+        finite(what, self.as_f64()).map(|_| ())
+    }
+
+    fn to_value(self) -> Value {
+        match self {
+            PyNum::Int(i) => Value::from(i),
+            PyNum::Float(x) => Value::from(x),
+        }
+    }
+}
+
+impl From<f64> for PyNum {
+    fn from(x: f64) -> Self {
+        PyNum::Float(x)
+    }
+}
+
+impl From<i64> for PyNum {
+    fn from(i: i64) -> Self {
+        PyNum::Int(i)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum OrderSet {
+    OrderId(Option<String>),
+    Matched(PyNum),
+    AvgPrice(Option<PyNum>),
+    Fee(Option<PyNum>),
+    Charge(PyNum),
+}
+
+impl OrderSet {
+    pub fn field(&self) -> OrderField {
+        match self {
+            OrderSet::OrderId(_) => OrderField::OrderId,
+            OrderSet::Matched(_) => OrderField::Matched,
+            OrderSet::AvgPrice(_) => OrderField::AvgPrice,
+            OrderSet::Fee(_) => OrderField::Fee,
+            OrderSet::Charge(_) => OrderField::Charge,
+        }
+    }
+
+    fn num(&self) -> Option<PyNum> {
+        match self {
+            OrderSet::Matched(n) | OrderSet::Charge(n) => Some(*n),
+            OrderSet::AvgPrice(n) | OrderSet::Fee(n) => *n,
+            OrderSet::OrderId(_) => None,
+        }
+    }
+
+    fn check(&self) -> Result<()> {
+        match self.num() {
+            Some(n) => n.check(&format!("update_order {}", self.field().column())),
+            None => Ok(()),
+        }
+    }
+
+    fn column_text(&self) -> Option<String> {
+        match self {
+            OrderSet::OrderId(s) => s.clone(),
+            _ => self.num().map(PyNum::py_str),
+        }
+    }
+
+    fn event_text(&self) -> String {
+        self.column_text().unwrap_or_else(|| "None".into())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShadowLeg {
+    pub side: Option<String>,
+    pub at: Option<f64>,
+    pub shares: PyNum,
+    pub matched: PyNum,
+    pub price: Option<PyNum>,
+    pub fee: PyNum,
+    pub extra: Map<String, Value>,
+}
+
 pub const META_HALT: &str = "halt";
 pub const META_MODE: &str = "mode";
 pub const META_FINGERPRINT: &str = "fingerprint";
@@ -522,43 +627,35 @@ impl Ledger {
         &self,
         intent: &str,
         status: OrderStatus,
-        fields: &[(OrderField, Value)],
+        fields: &[OrderSet],
     ) -> Result<()> {
         let status = status.as_str();
-        for (i, (f, v)) in fields.iter().enumerate() {
-            if fields[..i].iter().any(|(g, _)| g == f) {
+        for (i, f) in fields.iter().enumerate() {
+            let col = f.field();
+            if fields[..i].iter().any(|g| g.field() == col) {
                 return Err(JournalError::BadInput(format!(
                     "update_order 字段重复: {}",
-                    f.column()
+                    col.column()
                 )));
             }
-            let ok = match f {
-                OrderField::Matched | OrderField::Charge => v.as_f64().is_some_and(f64::is_finite),
-                OrderField::AvgPrice | OrderField::Fee => {
-                    v.is_null() || v.as_f64().is_some_and(f64::is_finite)
-                }
-                OrderField::OrderId => v.is_null() || v.is_string(),
-            };
-            if !ok {
-                return Err(JournalError::BadInput(format!(
-                    "update_order {} 的值不合法: {v}",
-                    f.column()
-                )));
-            }
+            f.check()?;
         }
         let sets: String = fields
             .iter()
-            .map(|(f, _)| format!(",{}=?", f.column()))
+            .map(|f| format!(",{}=?", f.field().column()))
             .collect();
         let mut vals: Vec<Option<String>> = Vec::with_capacity(fields.len() + 2);
         vals.push(Some(status.to_string()));
-        for (_, v) in fields {
-            vals.push(if v.is_null() { None } else { Some(py_str(v)) });
+        for f in fields {
+            vals.push(f.column_text());
         }
         vals.push(Some(intent.to_string()));
         let mut data = Map::new();
-        for (f, v) in fields {
-            data.insert(f.column().to_string(), Value::String(py_str(v)));
+        for f in fields {
+            data.insert(
+                f.field().column().to_string(),
+                Value::String(f.event_text()),
+            );
         }
         let at = self.now();
         let tx = self.db.unchecked_transaction()?;
@@ -572,6 +669,22 @@ impl Ledger {
         )?;
         tx.commit()?;
         Ok(())
+    }
+
+    pub fn correct_fee(&self, intent: &str, fee_text: &str, fee: f64) -> Result<usize> {
+        let fee = finite("correct_fee fee", fee)?;
+        match py_float_parse(fee_text) {
+            Some(x) if x == fee => {}
+            _ => {
+                return Err(JournalError::BadInput(format!(
+                    "correct_fee 费原文 {fee_text:?} 与数值 {fee} 不符"
+                )))
+            }
+        }
+        let n = self
+            .db
+            .execute(CORRECT_FEE_SQL, params![fee_text, fee, intent])?;
+        Ok(n)
     }
 
     pub fn rows(&self) -> Result<Vec<OrderRow>> {
@@ -682,42 +795,50 @@ impl Ledger {
 
     // ---------------- shadow legs
 
-    pub fn add_shadow_leg(&self, market: &str, tier: &str, leg: &Map<String, Value>) -> Result<()> {
-        for k in ["side", "at", "shares", "matched", "price", "fee"] {
-            if !leg.contains_key(k) {
-                return Err(JournalError::BadInput(format!("shadow leg 缺 {k}")));
-            }
+    pub fn add_shadow_leg(&self, market: &str, tier: &str, leg: &ShadowLeg) -> Result<()> {
+        if let Some(at) = leg.at {
+            finite("shadow leg at", at)?;
         }
-        let side: Option<String> = match &leg["side"] {
-            Value::Null => None,
-            v => Some(py_str(v)),
-        };
-        let at: Option<f64> = match &leg["at"] {
-            Value::Null => None,
-            v => Some(finite(
-                "shadow leg at",
-                v.as_f64()
-                    .ok_or_else(|| JournalError::BadInput("shadow leg at 不是数".into()))?,
-            )?),
-        };
-        let price = if leg["price"].is_null() {
-            None
-        } else {
-            Some(py_str(&leg["price"]))
-        };
+        leg.shares.check("shadow leg shares")?;
+        leg.matched.check("shadow leg matched")?;
+        if let Some(p) = leg.price {
+            p.check("shadow leg price")?;
+        }
+        leg.fee.check("shadow leg fee")?;
+        let mut facts = Map::new();
+        facts.insert(
+            "side".into(),
+            leg.side.clone().map(Value::String).unwrap_or(Value::Null),
+        );
+        facts.insert("at".into(), leg.at.map(Value::from).unwrap_or(Value::Null));
+        facts.insert("shares".into(), leg.shares.to_value());
+        facts.insert("matched".into(), leg.matched.to_value());
+        facts.insert(
+            "price".into(),
+            leg.price.map(PyNum::to_value).unwrap_or(Value::Null),
+        );
+        facts.insert("fee".into(), leg.fee.to_value());
+        for (k, v) in &leg.extra {
+            if facts.contains_key(k) {
+                return Err(JournalError::BadInput(format!(
+                    "shadow leg extra 与固定键重名: {k}"
+                )));
+            }
+            facts.insert(k.clone(), v.clone());
+        }
         self.db.execute(
             "INSERT OR IGNORE INTO shadow_legs(market,tier,side,at,shares,matched,price,fee,facts) \
              VALUES(?,?,?,?,?,?,?,?,?)",
             params![
                 market,
                 tier,
-                side,
-                at,
-                py_str(&leg["shares"]),
-                py_str(&leg["matched"]),
-                price,
-                py_str(&leg["fee"]),
-                py_json_dumps(&Value::Object(leg.clone())),
+                leg.side,
+                leg.at,
+                leg.shares.py_str(),
+                leg.matched.py_str(),
+                leg.price.map(PyNum::py_str),
+                leg.fee.py_str(),
+                py_json_dumps(&Value::Object(facts)),
             ],
         )?;
         Ok(())
@@ -806,7 +927,9 @@ fn check_columns(db: &Connection) -> Result<()> {
     for (table, cols) in TABLE_COLUMNS {
         let mut st = db.prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))?;
         let have: HashSet<String> = st
-            .query_map([], |r| r.get::<_, String>(0))?
+            .query_map([], |r| {
+                r.get::<_, String>(0).map(|s| s.to_ascii_lowercase())
+            })?
             .collect::<rusqlite::Result<_>>()?;
         let missing: Vec<&str> = cols
             .iter()

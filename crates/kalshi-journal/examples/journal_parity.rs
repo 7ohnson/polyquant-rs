@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use kalshi_core::pyfmt::{py_float_repr, py_round_n};
 use kalshi_journal::{
-    py_json_dumps, py_json_loads, JournalError, Ledger, OrderField, OrderRow, OrderStatus,
+    py_json_dumps, py_json_loads, JournalError, Ledger, OrderField, OrderRow, OrderSet,
+    OrderStatus, PyNum, ShadowLeg,
 };
 use serde_json::{json, Map, Value};
 
@@ -81,18 +82,12 @@ fn run_ops(db: &str, ops_path: &str) -> i32 {
             ),
             "insert_order" => l.insert_order(&obj(op, "it"), s(op, "mode")),
             "update_order" => {
-                let kw: Vec<(OrderField, Value)> = op["kw"]
+                let kw: Vec<OrderSet> = op["kw"]
                     .as_array()
                     .map(|a| a.as_slice())
                     .unwrap_or(&[])
                     .iter()
-                    .map(|p| {
-                        let k = p[0].as_str().expect("kw 键");
-                        (
-                            OrderField::from_column(k).unwrap_or_else(|| panic!("未知列 {k}")),
-                            p[1].clone(),
-                        )
-                    })
+                    .map(|p| order_set(p[0].as_str().expect("kw 键"), &p[1]))
                     .collect();
                 let st = s(op, "status");
                 match OrderStatus::parse(st) {
@@ -109,7 +104,12 @@ fn run_ops(db: &str, ops_path: &str) -> i32 {
                 f(op, "pnl"),
                 s(op, "source"),
             ),
-            "add_shadow_leg" => l.add_shadow_leg(s(op, "market"), s(op, "tier"), &obj(op, "leg")),
+            "add_shadow_leg" => {
+                l.add_shadow_leg(s(op, "market"), s(op, "tier"), &shadow_leg(obj(op, "leg")))
+            }
+            "correct_fee" => l
+                .correct_fee(s(op, "intent"), s(op, "fee_text"), f(op, "fee"))
+                .map(|_| ()),
             "settle_shadow_leg" => l.settle_shadow_leg(
                 s(op, "market"),
                 s(op, "tier"),
@@ -125,6 +125,55 @@ fn run_ops(db: &str, ops_path: &str) -> i32 {
         }
     }
     0
+}
+
+fn py_num(v: &Value) -> PyNum {
+    match v.as_i64() {
+        Some(i) => PyNum::Int(i),
+        None => PyNum::Float(v.as_f64().unwrap_or_else(|| panic!("不是数: {v}"))),
+    }
+}
+
+fn opt_num(v: &Value) -> Option<PyNum> {
+    if v.is_null() {
+        None
+    } else {
+        Some(py_num(v))
+    }
+}
+
+fn order_set(k: &str, v: &Value) -> OrderSet {
+    match OrderField::from_column(k).unwrap_or_else(|| panic!("未知列 {k}")) {
+        OrderField::OrderId => OrderSet::OrderId(v.as_str().map(str::to_string)),
+        OrderField::Matched => OrderSet::Matched(py_num(v)),
+        OrderField::AvgPrice => OrderSet::AvgPrice(opt_num(v)),
+        OrderField::Fee => OrderSet::Fee(opt_num(v)),
+        OrderField::Charge => OrderSet::Charge(py_num(v)),
+    }
+}
+
+fn shadow_leg(mut m: Map<String, Value>) -> ShadowLeg {
+    let keys: Vec<&String> = m.keys().take(6).collect();
+    assert_eq!(
+        keys,
+        ["side", "at", "shares", "matched", "price", "fee"],
+        "leg 键序"
+    );
+    let side = m.shift_remove("side").unwrap();
+    let at = m.shift_remove("at").unwrap();
+    let shares = m.shift_remove("shares").unwrap();
+    let matched = m.shift_remove("matched").unwrap();
+    let price = m.shift_remove("price").unwrap();
+    let fee = m.shift_remove("fee").unwrap();
+    ShadowLeg {
+        side: side.as_str().map(str::to_string),
+        at: at.as_f64(),
+        shares: py_num(&shares),
+        matched: py_num(&matched),
+        price: opt_num(&price),
+        fee: py_num(&fee),
+        extra: m,
+    }
 }
 
 fn row_json(r: &OrderRow) -> Value {
@@ -196,11 +245,11 @@ fn writer(db: &str, n: u64) -> i32 {
             &id,
             OrderStatus::Filled,
             &[
-                (OrderField::OrderId, json!(format!("o-{i}"))),
-                (OrderField::Matched, json!(5)),
-                (OrderField::AvgPrice, json!(0.41)),
-                (OrderField::Fee, json!(0.09)),
-                (OrderField::Charge, json!(py_round_n(5.0 * 0.41 + 0.09, 6))),
+                OrderSet::OrderId(Some(format!("o-{i}"))),
+                OrderSet::Matched(PyNum::Int(5)),
+                OrderSet::AvgPrice(Some(PyNum::Float(0.41))),
+                OrderSet::Fee(Some(PyNum::Float(0.09))),
+                OrderSet::Charge(PyNum::Float(py_round_n(5.0 * 0.41 + 0.09, 6))),
             ],
         )
         .expect("fill");
