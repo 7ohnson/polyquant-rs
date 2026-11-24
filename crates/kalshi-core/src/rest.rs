@@ -158,4 +158,127 @@ impl Rest {
     pub async fn balance(&self) -> Result<Value> {
         self.get("/portfolio/balance", &[], true).await
     }
+
+    pub fn has_auth(&self) -> bool {
+        self.auth.is_some()
+    }
+
+    pub fn base(&self) -> &str {
+        &self.base
+    }
+
+    pub async fn send_signed(
+        &self,
+        method: &str,
+        path: &str,
+        query: &[(&str, &str)],
+        body: Option<&[u8]>,
+        timeout: Duration,
+    ) -> std::result::Result<RawResponse, SendError> {
+        let Some((kid, signer)) = &self.auth else {
+            return Err(SendError {
+                kind: SendErrorKind::NotSent,
+                msg: "未配置 key,请求没有发出".into(),
+            });
+        };
+        let m = reqwest::Method::from_bytes(method.as_bytes()).map_err(|_| SendError {
+            kind: SendErrorKind::NotSent,
+            msg: format!("非法方法 {method},请求没有发出"),
+        })?;
+        let full = format!("{API}{path}");
+        let mut req = self
+            .http
+            .request(m, format!("{}{}", self.base, full))
+            .timeout(timeout);
+        if !query.is_empty() {
+            req = req.query(query);
+        }
+        for (k, v) in signer.auth_headers(kid, method, &full) {
+            req = req.header(k, v);
+        }
+        req = req.header("Content-Type", "application/json");
+        if let Some(b) = body {
+            req = req.body(b.to_vec());
+        }
+        let r = req
+            .send()
+            .await
+            .map_err(|e| SendError::from_reqwest(method, path, &e))?;
+        let status = r.status().as_u16();
+        let retry_after = r
+            .headers()
+            .get("Retry-After")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let bytes = r
+            .bytes()
+            .await
+            .map_err(|e| SendError::from_reqwest(method, path, &e))?;
+        Ok(RawResponse {
+            status,
+            retry_after,
+            text: String::from_utf8_lossy(&bytes).into_owned(),
+        })
+    }
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawResponse {
+    pub status: u16,
+    pub retry_after: Option<String>,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendErrorKind {
+    NotSent,
+    Timeout,
+    Connect,
+    Body,
+    Other,
+}
+
+impl SendErrorKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            SendErrorKind::NotSent => "NotSent",
+            SendErrorKind::Timeout => "Timeout",
+            SendErrorKind::Connect => "ConnectionError",
+            SendErrorKind::Body => "ResponseBodyError",
+            SendErrorKind::Other => "RequestError",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SendError {
+    pub kind: SendErrorKind,
+    pub msg: String,
+}
+
+impl SendError {
+    fn from_reqwest(method: &str, path: &str, e: &reqwest::Error) -> Self {
+        let kind = if e.is_timeout() {
+            SendErrorKind::Timeout
+        } else if e.is_connect() {
+            SendErrorKind::Connect
+        } else if e.is_body() || e.is_decode() {
+            SendErrorKind::Body
+        } else {
+            SendErrorKind::Other
+        };
+        let mut msg = format!("{method} {path}: {e}");
+        if let Some(src) = std::error::Error::source(e) {
+            msg.push_str(&format!(" ({src})"));
+        }
+        SendError { kind, msg }
+    }
+}
+
+impl std::fmt::Display for SendError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.kind.label(), self.msg)
+    }
+}
+
+impl std::error::Error for SendError {}

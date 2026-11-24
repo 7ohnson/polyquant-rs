@@ -1,6 +1,6 @@
 [package]
 name = "kalshi-exec"
-description = "IOC 下单、回报、重试时间预算、撤单(第二阶段)"
+description = "Kalshi 下单库:IOC 下单、查单对账、状态不明的追查、撤单、余额、结算(KPLIVE 第二期 B 段)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,3 +8,13 @@ publish.workspace = true
 
 [dependencies]
 kalshi-core = { path = "../kalshi-core" }
+kalshi-journal = { path = "../kalshi-journal" }
+chrono.workspace = true
+futures-util.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+kalshi-collector = { path = "../kalshi-collector" }
+ed25519-dalek.workspace = true

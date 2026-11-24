@@ -1,0 +1,175 @@
+use crate::req::Side;
+use kalshi_core::pyfmt::py_round_n;
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+pub fn py_float_or0(v: Option<&Value>) -> Result<f64, String> {
+    let x = match v {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => return Ok(0.0),
+        Some(Value::Bool(true)) => 1.0,
+        Some(Value::Number(n)) => n.as_f64().ok_or_else(|| format!("数 {n} 无法转浮点"))?,
+        Some(Value::String(s)) if s.is_empty() => return Ok(0.0),
+        Some(Value::String(s)) => s
+            .trim()
+            .parse::<f64>()
+            .map_err(|_| format!("could not convert string to float: {s:?}"))?,
+        Some(other) => return Err(format!("不是数: {other}")),
+    };
+    if x.is_finite() {
+        Ok(x)
+    } else {
+        Err(format!("非有限数: {x}"))
+    }
+}
+
+pub fn py_float(v: &Value) -> Result<f64, String> {
+    if v.is_null() {
+        return Err("float() argument must be a number, not 'NoneType'".into());
+    }
+    py_float_or0(Some(v))
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ack {
+    pub matched: f64,
+    pub price: Option<f64>,
+    pub fee: f64,
+    pub remaining: f64,
+    pub order_id: Option<String>,
+}
+
+pub fn parse_create(side: Side, resp: &Value) -> Result<Ack, String> {
+    let m = py_float_or0(resp.get("fill_count"))?;
+    let rem = py_float_or0(resp.get("remaining_count"))?;
+    let mut px = None;
+    if m > 0.0 {
+        if let Some(avg) = resp.get("average_fill_price").filter(|v| !v.is_null()) {
+            let y = py_float(avg)?;
+            px = Some(match side {
+                Side::Up => y,
+                Side::Down => py_round_n(1.0 - y, 4),
+            });
+        }
+    }
+    let fee = py_float_or0(resp.get("average_fee_paid"))? * m;
+    let order_id = match resp.get("order_id") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(v) => Some(kalshi_journal::py_str(v)),
+    };
+    Ok(Ack {
+        matched: m,
+        price: px,
+        fee: py_round_n(fee, 4),
+        remaining: rem,
+        order_id,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Balance {
+    pub cash: f64,
+    pub breakdown: Option<BTreeMap<i64, f64>>,
+}
+
+pub fn parse_balance(r: &Value, shard_index: Option<i64>) -> Result<Balance, String> {
+    let mut breakdown = None;
+    if let Some(Value::Array(bd)) = r.get("balance_breakdown") {
+        if !bd.is_empty() {
+            let mut m = BTreeMap::new();
+            for x in bd {
+                let idx = match x.get("exchange_index") {
+                    None => -1,
+                    Some(v) => {
+                        let f = py_float(v)?;
+                        if f.fract() != 0.0 {
+                            return Err(format!("exchange_index 不是整数: {v}"));
+                        }
+                        f as i64
+                    }
+                };
+                m.insert(idx, py_float_or0(x.get("balance"))?);
+            }
+            if let Some(s) = shard_index {
+                if let Some(c) = m.get(&s) {
+                    return Ok(Balance {
+                        cash: *c,
+                        breakdown: Some(m),
+                    });
+                }
+            }
+            breakdown = Some(m);
+        }
+    }
+    let cash = match r.get("balance_dollars") {
+        Some(v) if !v.is_null() => py_float(v)?,
+        _ => match r.get("balance") {
+            Some(v) => py_float(v)? / 100.0,
+            None => return Err("余额响应里没有 balance / balance_dollars".into()),
+        },
+    };
+    Ok(Balance { cash, breakdown })
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct OrderView {
+    pub status: Option<String>,
+    pub fill: f64,
+    pub remaining: f64,
+    pub cost: f64,
+    pub taker_fees: f64,
+    pub order_id: Option<String>,
+    pub client_order_id: Option<String>,
+}
+
+pub fn order_view(o: &Value) -> Result<OrderView, String> {
+    let s = |k: &str| o.get(k).and_then(Value::as_str).map(str::to_string);
+    Ok(OrderView {
+        status: s("status"),
+        fill: py_float_or0(o.get("fill_count_fp"))?,
+        remaining: py_float_or0(o.get("remaining_count_fp"))?,
+        cost: py_float_or0(o.get("taker_fill_cost_dollars"))?
+            + py_float_or0(o.get("maker_fill_cost_dollars"))?,
+        taker_fees: py_float_or0(o.get("taker_fees_dollars"))?,
+        order_id: s("order_id"),
+        client_order_id: s("client_order_id"),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parse_create_like_python() {
+        let r = json!({"average_fee_paid": "0.0107", "average_fill_price": "0.2400", "fill_count": "50.00",
+                       "order_id": "o1", "remaining_count": "0.00", "ts_ms": 1});
+        let a = parse_create(Side::Down, &r).unwrap();
+        assert_eq!(a.matched, 50.0);
+        assert_eq!(a.price, Some(0.76));
+        assert_eq!(a.fee, 0.535);
+        assert_eq!(a.order_id.as_deref(), Some("o1"));
+        let r = json!({"fill_count": "0.00", "remaining_count": "0.00", "order_id": "o2"});
+        let a = parse_create(Side::Up, &r).unwrap();
+        assert_eq!((a.matched, a.price, a.fee), (0.0, None, 0.0));
+        assert!(parse_create(Side::Up, &json!({"fill_count": "x"})).is_err());
+        assert!(parse_create(Side::Up, &json!({"fill_count": "nan"})).is_err());
+    }
+
+    #[test]
+    fn balance_shapes() {
+        let r = json!({"balance": 12345, "balance_dollars": "123.4500", "portfolio_value": 0,
+                       "balance_breakdown": [{"exchange_index": 0, "balance": "100.00"}, {"exchange_index": 2, "balance": "23.45"}]});
+        assert_eq!(parse_balance(&r, Some(2)).unwrap().cash, 23.45);
+        assert_eq!(parse_balance(&r, Some(7)).unwrap().cash, 123.45);
+        assert_eq!(parse_balance(&r, None).unwrap().cash, 123.45);
+        assert_eq!(
+            parse_balance(&json!({"balance": 12345}), Some(2))
+                .unwrap()
+                .cash,
+            123.45
+        );
+        assert!(parse_balance(&json!({}), None).is_err());
+    }
+}
