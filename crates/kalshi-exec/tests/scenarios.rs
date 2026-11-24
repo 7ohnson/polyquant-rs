@@ -566,8 +566,11 @@ async fn rate_limit_on_create_and_get() {
         (1, Some(1))
     );
     let m0 = h.clock_mono();
-    e.balance().await.unwrap();
-    assert!(h.clock_mono() - m0 >= 7.0 - 1e-9, "GET 应等退避");
+    assert!(matches!(e.balance().await, Err(CallError::Deferred(s)) if s > 6.0));
+    assert_eq!(h.clock_mono(), m0, "不睡");
+    assert_eq!(e.counters().balance_errors, 0);
+    balance_now(&mut e, &h).await;
+    assert!(h.clock_mono() - m0 >= 7.0 - 1e-9, "退避过完才发");
     h.ex.push_script(OrderScript::RateLimit { retry_after: None });
     e.submit(req("l2", MK, Side::Up, Action::Buy, PyNum::Int(1), 0.5))
         .await
@@ -580,9 +583,14 @@ async fn rate_limit_on_create_and_get() {
         e.balance().await.unwrap_err(),
         CallError::RateLimited(Some(2.0))
     );
+    assert!(
+        matches!(e.balance().await, Err(CallError::Deferred(_))),
+        "退避里不发"
+    );
+    h.clock.advance(2.0);
     assert_eq!(e.balance().await.unwrap_err(), CallError::RateLimited(None));
     let m0 = h.clock_mono();
-    let b = e.balance().await.unwrap();
+    let b = balance_now(&mut e, &h).await;
     assert!(h.clock_mono() - m0 >= 2.0);
     assert!((b.cash - 1000.0).abs() < 1e-9);
     assert_eq!(e.limiter().n429, 0, "GET 成功清零");
@@ -723,7 +731,9 @@ async fn settlement_delay_and_pnl() {
     assert!(h.ex.state().markets[MK].polls == 0);
     h.clock.set_wall(T0 + 603.0);
     assert!(e.poll_settlements().await.unwrap().is_empty());
+    h.clock.advance(1.0);
     assert!(e.poll_settlements().await.unwrap().is_empty());
+    h.clock.advance(1.0);
     let s = e.poll_settlements().await.unwrap();
     assert_eq!(s.len(), 1);
     let st = e.ledger().settlement(MK).unwrap().unwrap();
@@ -777,6 +787,7 @@ async fn settlement_waits_for_active_orders() {
     assert!(e.poll_settlements().await.unwrap().is_empty());
     e.operator_resolve("a2", ManualResolution::NotPlaced, "ops", "核过没有")
         .unwrap();
+    h.clock.advance(1.0);
     let s = e.poll_settlements().await.unwrap();
     assert_eq!(s.len(), 1);
 }

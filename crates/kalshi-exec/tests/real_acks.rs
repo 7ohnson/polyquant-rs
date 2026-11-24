@@ -65,12 +65,23 @@ async fn real_acks_replay_to_same_ledger_rows() {
             o["price"].as_str().unwrap().parse().unwrap(),
         );
         r.tier = o["tier"].as_str().unwrap().to_string();
-        r.ts = T0 + i as f64;
+        r.ts = T0 - 200.0 + i as f64;
         e.submit(r).await.unwrap();
     }
-    h.clock.advance(1.0);
-    let rep = e.tick().await.unwrap();
-    assert_eq!(rep.reconciled, 122);
+    let mut done = 0;
+    for _ in 0..200 {
+        h.clock.advance(1.0);
+        let rep = e.tick().await.unwrap();
+        done += rep.reconciled;
+        if e.pending_reconciles() == 0 {
+            break;
+        }
+    }
+    assert_eq!(done, 99);
+    for ev in events_of(&e, "reconcile_failed") {
+        assert!(ev.data.contains("HTTP 404"), "{}", ev.data);
+    }
+    assert_eq!(events_of(&e, "reconcile_gave_up").len(), 23);
     let mut mismatches = Vec::new();
     for d in &acks {
         let intent = d["intent"].as_str().unwrap();

@@ -45,6 +45,16 @@ impl RateLimiter {
         start - now
     }
 
+    pub fn try_reserve(&mut self, now: f64) -> Result<(), f64> {
+        let start = now.max(self.blocked_until).max(self.tat - self.tau);
+        let wait = start - now;
+        if wait > 1e-9 {
+            return Err(wait);
+        }
+        self.tat = self.tat.max(start) + self.interval;
+        Ok(())
+    }
+
     pub fn on_429(&mut self, now: f64, retry_after: Option<f64>, endpoint: Option<&str>) -> f64 {
         *self
             .by_endpoint
@@ -170,5 +180,20 @@ mod tests {
         );
         assert_eq!(endpoint_class("GET", "/portfolio/orders", &[]), "order_get");
         assert_eq!(endpoint_class("GET", "/x", &[]), "other");
+    }
+
+    #[test]
+    fn try_reserve_never_waits_or_consumes() {
+        let mut l = RateLimiter::default();
+        assert!(l.try_reserve(0.0).is_ok());
+        assert!(l.try_reserve(0.0).is_ok());
+        let w = l.try_reserve(0.0).unwrap_err();
+        assert!((w - 0.5).abs() < 1e-9);
+        assert!((l.try_reserve(0.0).unwrap_err() - 0.5).abs() < 1e-9, "没占");
+        assert!(l.try_reserve(0.5).is_ok());
+        assert!(l.try_reserve(0.5).is_err());
+        l.on_429(1.0, Some(3.0), None);
+        assert!((l.try_reserve(1.0).unwrap_err() - 3.0).abs() < 1e-9);
+        assert!(l.try_reserve(4.0).is_ok());
     }
 }

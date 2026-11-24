@@ -45,7 +45,8 @@ async fn tick_and_poll_do_not_sleep_in_backoff() {
         .unwrap();
     assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
     assert_eq!(
-        rep.reconciled, 1,
+        (rep.reconciled, rep.reconcile_failed, rep.deferred),
+        (0, 1, 1),
         "第一个查单遇 429 记失败,第二个延到下一轮"
     );
     assert_eq!(e.pending_reconciles(), 2, "失败的排了重试,延后的留着");
@@ -87,4 +88,40 @@ async fn real_get_timeout_path() {
     assert!(ev[0].data.contains("Timeout"), "{}", ev[0].data);
     e.tick().await.unwrap();
     assert_eq!(events_of(&e, "reconcile").len(), 1);
+}
+
+#[tokio::test]
+async fn six_due_reconciles_tick_is_fast() {
+    let h = H::new(1000.0, "real-six").await;
+    let (mut e, clock) = real(
+        &h,
+        ExecConfig {
+            reconcile_delay_s: 0.0,
+            ..cfg()
+        },
+    );
+    e.recover().await.unwrap();
+    let now = clock.wall();
+    for i in 0..6 {
+        e.submit(fresh(&format!("s{i}"), now)).await.unwrap();
+    }
+    let mut done = 0;
+    let mut rounds = 0;
+    let mut worst = Duration::ZERO;
+    while e.pending_reconciles() > 0 {
+        rounds += 1;
+        assert!(rounds <= 6, "6 轮内应做完");
+        let t = Instant::now();
+        let rep = e.tick().await.unwrap();
+        worst = worst.max(t.elapsed());
+        assert_eq!(rep.reconcile_failed, 0);
+        done += rep.reconciled;
+        let t = Instant::now();
+        let _ = e.balance().await;
+        worst = worst.max(t.elapsed());
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    assert_eq!(done, 6);
+    assert!(worst < Duration::from_millis(50), "最慢一轮 {worst:?}");
+    assert!(rounds >= 3, "令牌桶 2 次/秒:6 笔至少 3 轮,实际 {rounds}");
 }

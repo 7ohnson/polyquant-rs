@@ -134,8 +134,8 @@ async fn ledger_cash_matches_exchange_balance_to_the_cent() {
         .into_iter()
         .map(|r| r.fee)
         .collect();
-    h.clock.advance(1.0);
-    e.tick().await.unwrap();
+    ticks(&mut e, &h, 8).await;
+    assert_eq!(e.pending_reconciles(), 0);
     let rows = e.ledger().rows().unwrap();
     let fees: Vec<Option<String>> = rows.iter().map(|r| r.fee.clone()).collect();
     assert_ne!(ack_fees, fees, "查单后以交易所的费为准改了账本");
@@ -147,8 +147,9 @@ async fn ledger_cash_matches_exchange_balance_to_the_cent() {
     );
     h.clock.set_wall(T0 + 700.0);
     let mut settled = Vec::new();
-    for _ in 0..4 {
+    for _ in 0..12 {
         settled.extend(e.poll_settlements().await.unwrap());
+        h.clock.advance(1.0);
     }
     assert_eq!(settled.len(), 4);
     let ledger_pnl: f64 = e
@@ -158,7 +159,7 @@ async fn ledger_cash_matches_exchange_balance_to_the_cent() {
         .iter()
         .map(|s| s.pnl.as_deref().unwrap().parse::<f64>().unwrap())
         .sum();
-    let cash1 = e.balance().await.unwrap().cash;
+    let cash1 = balance_now(&mut e, &h).await.cash;
     let ex_delta = cash1 - cash0;
     assert_eq!(
         (ledger_pnl * 100.0).round() as i64,

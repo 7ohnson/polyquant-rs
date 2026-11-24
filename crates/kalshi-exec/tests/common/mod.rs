@@ -182,3 +182,21 @@ pub fn assert_no_secrets(path: &std::path::Path, ex: &FakeExchange) {
         assert!(!text.contains(bad), "账本里出现了 {bad}");
     }
 }
+
+pub async fn ticks(e: &mut Executor, h: &H, n: usize) {
+    for _ in 0..n {
+        h.clock.advance(1.0);
+        e.tick().await.unwrap();
+    }
+}
+
+pub async fn balance_now(e: &mut Executor, h: &H) -> kalshi_exec::Balance {
+    for _ in 0..120 {
+        match e.balance().await {
+            Ok(b) => return b,
+            Err(kalshi_exec::CallError::Deferred(_)) => h.clock.advance(1.0),
+            Err(x) => panic!("余额: {x}"),
+        }
+    }
+    panic!("余额一直拿不到令牌")
+}

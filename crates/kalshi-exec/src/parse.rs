@@ -88,7 +88,7 @@ pub fn parse_balance(r: &Value, shard_index: Option<i64>) -> Result<Balance, Str
                         f as i64
                     }
                 };
-                m.insert(idx, py_float_or0(x.get("balance"))?);
+                m.insert(idx, num_strict(x, "balance")?);
             }
             if let Some(s) = shard_index {
                 if let Some(c) = m.get(&s) {
@@ -101,36 +101,121 @@ pub fn parse_balance(r: &Value, shard_index: Option<i64>) -> Result<Balance, Str
             breakdown = Some(m);
         }
     }
-    let cash = match r.get("balance_dollars") {
-        Some(v) if !v.is_null() => py_float(v)?,
-        _ => match r.get("balance") {
-            Some(v) => py_float(v)? / 100.0,
+    let cash = match num_opt(r, "balance_dollars")? {
+        Some(x) => x,
+        None => match num_opt(r, "balance")? {
+            Some(c) => c / 100.0,
             None => return Err("余额响应里没有 balance / balance_dollars".into()),
         },
     };
     Ok(Balance { cash, breakdown })
 }
 
+pub fn num_strict(o: &Value, k: &str) -> Result<f64, String> {
+    let x = match o.get(k) {
+        None => return Err(format!("缺字段 {k}")),
+        Some(Value::Null) => return Err(format!("字段 {k} 为 null")),
+        Some(Value::Number(n)) => n
+            .as_f64()
+            .ok_or_else(|| format!("{k}: 数 {n} 无法转浮点"))?,
+        Some(Value::String(s)) => s
+            .trim()
+            .parse::<f64>()
+            .map_err(|_| format!("{k}: 不是数 {s:?}"))?,
+        Some(other) => return Err(format!("{k}: 类型不对 {other}")),
+    };
+    if x.is_finite() {
+        Ok(x)
+    } else {
+        Err(format!("{k}: 非有限数 {x}"))
+    }
+}
+
+pub fn num_opt(o: &Value, k: &str) -> Result<Option<f64>, String> {
+    match o.get(k) {
+        None | Some(Value::Null) => Ok(None),
+        Some(_) => num_strict(o, k).map(Some),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExOrderStatus {
+    Resting,
+    Canceled,
+    Executed,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct OrderView {
-    pub status: Option<String>,
+    pub status: ExOrderStatus,
     pub fill: f64,
-    pub remaining: f64,
-    pub cost: f64,
-    pub taker_fees: f64,
+    pub remaining: Option<f64>,
+    pub cost: Option<f64>,
+    pub taker_fees: Option<f64>,
     pub order_id: Option<String>,
     pub client_order_id: Option<String>,
 }
 
-pub fn order_view(o: &Value) -> Result<OrderView, String> {
+pub fn order_view(o: &Value, shares: f64) -> Result<OrderView, String> {
+    if !o.is_object() {
+        return Err("订单不是 JSON 对象".into());
+    }
+    let status = match o.get("status").and_then(Value::as_str) {
+        Some("resting") => ExOrderStatus::Resting,
+        Some("canceled") => ExOrderStatus::Canceled,
+        Some("executed") => ExOrderStatus::Executed,
+        Some(x) => return Err(format!("未知订单状态 {x:?}")),
+        None => return Err("订单缺 status".into()),
+    };
+    let fill = num_strict(o, "fill_count_fp")?;
+    if fill < 0.0 {
+        return Err(format!("fill_count_fp 为负: {fill}"));
+    }
+    if fill > shares + 1e-9 {
+        return Err(format!("成交 {fill} 超过下单张数 {shares}"));
+    }
+    let remaining = num_opt(o, "remaining_count_fp")?;
+    match status {
+        ExOrderStatus::Executed if fill <= 1e-9 => {
+            return Err("status=executed 却成交 0".into());
+        }
+        ExOrderStatus::Resting if !remaining.is_some_and(|r| r > 0.0) => {
+            return Err("status=resting 却没有剩余张数".into());
+        }
+        _ => {}
+    }
+    let taker = num_opt(o, "taker_fill_cost_dollars")?;
+    let maker = num_opt(o, "maker_fill_cost_dollars")?;
+    let cost = match (taker, maker) {
+        (None, None) => None,
+        (a, b) => Some(a.unwrap_or(0.0) + b.unwrap_or(0.0)),
+    };
+    let taker_fees = num_opt(o, "taker_fees_dollars")?;
+    if fill > 0.0 {
+        if cost.is_none() {
+            return Err(
+                "有成交却缺成交额(taker_fill_cost_dollars / maker_fill_cost_dollars)".into(),
+            );
+        }
+        if taker_fees.is_none() {
+            return Err("有成交却缺 taker_fees_dollars".into());
+        }
+    }
+    if let Some(c) = cost {
+        if c < 0.0 || c > fill + 1e-6 {
+            return Err(format!("成交额 {c} 不在 [0, 张数 {fill}] 内"));
+        }
+    }
+    if taker_fees.is_some_and(|f| f < 0.0) {
+        return Err("taker_fees_dollars 为负".into());
+    }
     let s = |k: &str| o.get(k).and_then(Value::as_str).map(str::to_string);
     Ok(OrderView {
-        status: s("status"),
-        fill: py_float_or0(o.get("fill_count_fp"))?,
-        remaining: py_float_or0(o.get("remaining_count_fp"))?,
-        cost: py_float_or0(o.get("taker_fill_cost_dollars"))?
-            + py_float_or0(o.get("maker_fill_cost_dollars"))?,
-        taker_fees: py_float_or0(o.get("taker_fees_dollars"))?,
+        status,
+        fill,
+        remaining,
+        cost,
+        taker_fees,
         order_id: s("order_id"),
         client_order_id: s("client_order_id"),
     })
@@ -201,5 +286,52 @@ mod tests {
             123.45
         );
         assert!(parse_balance(&json!({}), None).is_err());
+    }
+
+    #[test]
+    fn order_view_strict() {
+        let ok = json!({"status": "executed", "fill_count_fp": "5.00", "remaining_count_fp": "0.00",
+                        "taker_fill_cost_dollars": "2.500000", "taker_fees_dollars": "0.087500", "order_id": "o"});
+        let v = order_view(&ok, 5.0).unwrap();
+        assert_eq!(
+            (v.status, v.fill, v.cost, v.taker_fees),
+            (ExOrderStatus::Executed, 5.0, Some(2.5), Some(0.0875))
+        );
+        let with = |k: &str, x: Value| {
+            let mut o = ok.clone();
+            o[k] = x;
+            o
+        };
+        let without = |k: &str| {
+            let mut o = ok.clone();
+            o.as_object_mut().unwrap().remove(k);
+            o
+        };
+        for bad in [
+            without("status"),
+            with("status", json!("pending")),
+            with("status", json!(null)),
+            without("fill_count_fp"),
+            with("fill_count_fp", Value::Null),
+            with("fill_count_fp", json!(true)),
+            with("fill_count_fp", json!("")),
+            with("fill_count_fp", json!("-1")),
+            with("fill_count_fp", json!("6.00")),
+            with("fill_count_fp", json!("0.00")),
+            without("taker_fees_dollars"),
+            with("taker_fees_dollars", json!(true)),
+            with("taker_fees_dollars", json!("-0.01")),
+            without("taker_fill_cost_dollars"),
+            with("taker_fill_cost_dollars", json!("5.01")),
+            with("status", json!("resting")),
+            json!(null),
+            json!([]),
+        ] {
+            assert!(order_view(&bad, 5.0).is_err(), "{bad}");
+        }
+        let r = json!({"status": "resting", "fill_count_fp": "0.00", "remaining_count_fp": "5.00"});
+        assert_eq!(order_view(&r, 5.0).unwrap().remaining, Some(5.0));
+        let c = json!({"status": "canceled", "fill_count_fp": 0});
+        assert_eq!(order_view(&c, 5.0).unwrap().fill, 0.0);
     }
 }

@@ -9,7 +9,8 @@ pub use api::{Api, CallError};
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use exec::{
     exchange_cash_flow, CashFlow, Counters, ExecConfig, ExecError, ExecHooks, Executor,
-    ManualResolution, NoHooks, RecoverReport, RejectClass, Settled, SubmitOutcome, TickReport,
+    ManualResolution, NoHooks, OperatorDesk, RecoverReport, RejectClass, Settled, SubmitOutcome,
+    TickReport,
 };
-pub use parse::{Ack, Balance};
+pub use parse::{Ack, Balance, ExOrderStatus, OrderView};
 pub use req::{client_order_id, order_body, Action, InvalidReq, OrderReq, Side};

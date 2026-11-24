@@ -37,7 +37,7 @@ impl std::fmt::Display for CallError {
             CallError::Transport(e) => write!(f, "{e}"),
             CallError::BadJson(m) => write!(f, "JSONDecodeError: {m}"),
             CallError::NotSent(m) => write!(f, "NotSent: {m}"),
-            CallError::Deferred(s) => write!(f, "Deferred: 429 退避中,还剩 {s:.1} s"),
+            CallError::Deferred(s) => write!(f, "Deferred: 限流,还要等 {s:.1} s"),
         }
     }
 }
@@ -48,7 +48,7 @@ pub fn trunc(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
 
-fn id_ok(id: &str) -> bool {
+pub(crate) fn id_ok(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
         && id
@@ -118,15 +118,17 @@ impl Api {
         let is_get = method == "GET";
         if is_get {
             let now = self.clock.mono();
-            if !wait {
-                let left = self.with_limiter(|l| l.backoff_left(now)).unwrap_or(0.0);
-                if left > 0.0 {
-                    return Err(CallError::Deferred(left));
+            if wait {
+                let w = self.with_limiter(|l| l.reserve(now)).unwrap_or(0.0);
+                if w > 0.0 {
+                    self.clock.sleep(w).await;
                 }
-            }
-            let wait = self.with_limiter(|l| l.reserve(now)).unwrap_or(0.0);
-            if wait > 0.0 {
-                self.clock.sleep(wait).await;
+            } else {
+                match self.with_limiter(|l| l.try_reserve(now)) {
+                    Some(Ok(())) => {}
+                    Some(Err(left)) => return Err(CallError::Deferred(left)),
+                    None => return Err(CallError::NotSent("限流器锁坏了".into())),
+                }
             }
         }
         let timeout = if is_get {
@@ -259,7 +261,17 @@ impl Api {
     }
 
     pub async fn balance(&self, shard_index: Option<i64>) -> Result<Balance, CallError> {
-        let v = self.call("GET", "/portfolio/balance", &[], None).await?;
+        self.balance_w(shard_index, true).await
+    }
+
+    pub(crate) async fn balance_w(
+        &self,
+        shard_index: Option<i64>,
+        wait: bool,
+    ) -> Result<Balance, CallError> {
+        let v = self
+            .call_w("GET", "/portfolio/balance", &[], None, wait)
+            .await?;
         parse_balance(&v, shard_index).map_err(CallError::BadJson)
     }
 

@@ -552,7 +552,7 @@ async fn ack_with_remaining_is_cancelled_and_followed() {
         }
     ));
     assert_eq!(h.ex.state().orders[0].status, "canceled", "立即撤了");
-    assert_eq!(e.unresolved_unknown(), 1);
+    assert_eq!((e.unresolved_unknown(), e.unresolved_open()), (0, 1));
     assert_eq!(e.unknown_streak(), 0, "挂单不算状态不明");
     e.tick().await.unwrap();
     assert_eq!(row(&e, "w1").status, "CANCELLED");
@@ -569,7 +569,7 @@ async fn ack_with_remaining_is_cancelled_and_followed() {
             "reconcile"
         ]
     );
-    assert_eq!(e.unresolved_unknown(), 0);
+    assert_eq!((e.unresolved_unknown(), e.unresolved_open()), (0, 0));
 }
 
 #[tokio::test]
@@ -612,7 +612,7 @@ async fn resting_found_on_resolve_is_followed_to_terminal() {
         (r.status.as_str(), r.matched.as_deref()),
         ("OPEN", Some("1.0"))
     );
-    assert_eq!(e.unresolved_unknown(), 1, "落 OPEN 后仍在跟踪");
+    assert_eq!(e.unresolved_open(), 1, "落 OPEN 后仍在跟踪");
     assert_eq!(h.ex.state().orders[0].status, "resting", "第一次撤单失败");
     h.clock.advance(2.0);
     e.tick().await.unwrap();
@@ -628,7 +628,7 @@ async fn resting_found_on_resolve_is_followed_to_terminal() {
         ),
         ("CANCELLED", Some("1.0"), Some("0.5"))
     );
-    assert_eq!(e.unresolved_unknown(), 0);
+    assert_eq!((e.unresolved_unknown(), e.unresolved_open()), (0, 0));
 }
 
 #[tokio::test]
