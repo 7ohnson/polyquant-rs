@@ -134,7 +134,7 @@ fn order_text_formats_match_python() {
     );
     l.update_order(
         "i1",
-        "FILLED",
+        OrderStatus::Filled,
         &[
             (OrderField::OrderId, Value::Null),
             (OrderField::Matched, json!(3.0)),
@@ -179,11 +179,19 @@ fn update_order_untouched_columns_and_duplicates() {
     let l = Ledger::open(&p, "fp1", "live").unwrap();
     l.insert_order(&intent("i1", "Up", json!(2.5), 0.3), "live")
         .unwrap();
-    l.update_order("i1", "SUBMITTING", &[]).unwrap();
-    l.update_order("i1", "OPEN", &[(OrderField::OrderId, json!("ord-1"))])
-        .unwrap();
-    l.update_order("i1", "CANCELLED", &[(OrderField::Matched, json!(0))])
-        .unwrap();
+    l.update_order("i1", OrderStatus::Submitting, &[]).unwrap();
+    l.update_order(
+        "i1",
+        OrderStatus::Open,
+        &[(OrderField::OrderId, json!("ord-1"))],
+    )
+    .unwrap();
+    l.update_order(
+        "i1",
+        OrderStatus::Cancelled,
+        &[(OrderField::Matched, json!(0))],
+    )
+    .unwrap();
     let r = &l.rows().unwrap()[0];
     assert_eq!(r.order_id.as_deref(), Some("ord-1"));
     assert_eq!(r.matched.as_deref(), Some("0"));
@@ -197,7 +205,7 @@ fn update_order_untouched_columns_and_duplicates() {
     assert!(matches!(
         l.update_order(
             "i1",
-            "X",
+            OrderStatus::Rejected,
             &[(OrderField::Fee, json!(1)), (OrderField::Fee, json!(2))]
         ),
         Err(JournalError::BadInput(_))
@@ -246,11 +254,15 @@ fn restore_view_skips_settled_and_counts_partials() {
     for it in [&a, &b, &c] {
         l.insert_order(it, "live").unwrap();
     }
-    l.update_order("a", "FILLED", &[(OrderField::Matched, json!(5))])
+    l.update_order("a", OrderStatus::Filled, &[(OrderField::Matched, json!(5))])
         .unwrap();
-    l.update_order("b", "CANCELLED", &[(OrderField::Matched, json!(2.0))])
-        .unwrap();
-    l.update_order("c", "UNKNOWN", &[]).unwrap();
+    l.update_order(
+        "b",
+        OrderStatus::Cancelled,
+        &[(OrderField::Matched, json!(2.0))],
+    )
+    .unwrap();
+    l.update_order("c", OrderStatus::Unknown, &[]).unwrap();
     l.settle("M1", 1800000900.0, "yes", &json!(97000.5), 2.5, "rest")
         .unwrap();
     let v = l.restore_view().unwrap();
@@ -319,4 +331,168 @@ fn helpers() {
     assert_eq!(py_str(&json!(5)), "5");
     assert_eq!(py_str(&json!(5.0)), "5.0");
     assert_eq!(py_str(&json!("x")), "x");
+}
+
+#[test]
+fn non_finite_inputs_rejected() {
+    let p = tmp_db();
+    let l = Ledger::open(&p, "fp1", "live").unwrap();
+    let bad = |r: Result<()>| assert!(matches!(r, Err(JournalError::BadInput(_))), "{r:?}");
+    bad(l.settle("M", f64::NAN, "yes", &Value::Null, 1.0, "rest"));
+    bad(l.settle("M", 1.0, "yes", &Value::Null, f64::NAN, "rest"));
+    bad(l.settle("M", 1.0, "yes", &Value::Null, f64::INFINITY, "rest"));
+    bad(l.settle_shadow_leg("M", "t", "yes", f64::NEG_INFINITY));
+    bad(l.event(None, "k", &json!({}), Some(f64::NAN)));
+    bad(l.insert_order(&intent("big", "Up", json!(1e308), 2.0), "live"));
+    assert!(l.settled().unwrap().is_empty());
+    assert!(l.rows().unwrap().is_empty());
+    assert!(l.events().unwrap().is_empty());
+}
+
+#[test]
+fn update_order_value_validation() {
+    let p = tmp_db();
+    let l = Ledger::open(&p, "fp1", "live").unwrap();
+    l.insert_order(&intent("i1", "Up", json!(5), 0.5), "live")
+        .unwrap();
+    let bad = |f: OrderField, v: Value| {
+        let r = l.update_order("i1", OrderStatus::Filled, &[(f, v.clone())]);
+        assert!(matches!(r, Err(JournalError::BadInput(_))), "{f:?} {v}");
+    };
+    bad(OrderField::Matched, Value::Null);
+    bad(OrderField::Charge, Value::Null);
+    bad(OrderField::Matched, json!("5"));
+    bad(OrderField::AvgPrice, json!("0.5"));
+    bad(OrderField::Fee, json!([1]));
+    bad(OrderField::OrderId, json!(5));
+    assert_eq!(l.rows().unwrap()[0].status, "PREPARING");
+    assert!(l.events().unwrap().is_empty());
+    l.update_order(
+        "i1",
+        OrderStatus::Cancelled,
+        &[
+            (OrderField::Matched, json!(0.0)),
+            (OrderField::AvgPrice, Value::Null),
+            (OrderField::Fee, Value::Null),
+        ],
+    )
+    .unwrap();
+    let r = &l.rows().unwrap()[0];
+    assert_eq!((r.avg_price.as_deref(), r.fee.as_deref()), (None, None));
+}
+
+#[test]
+fn status_enum_round_trip() {
+    for s in OrderStatus::ALL {
+        assert_eq!(OrderStatus::parse(s.as_str()), Some(s));
+    }
+    assert_eq!(OrderStatus::parse("filled"), None);
+    assert_eq!(OrderStatus::parse("EXPIRED"), None);
+    let act: Vec<&str> = OrderStatus::ALL
+        .into_iter()
+        .filter(|s| s.is_active())
+        .map(|s| s.as_str())
+        .collect();
+    assert_eq!(act, ["PREPARING", "SUBMITTING", "OPEN", "UNKNOWN"]);
+}
+
+#[test]
+fn duplicate_intent_and_order_id_collision() {
+    let p = tmp_db();
+    let l = Ledger::open(&p, "fp1", "live").unwrap();
+    l.insert_order(&intent("a", "Up", json!(5), 0.5), "live")
+        .unwrap();
+    l.insert_order(&intent("b", "Down", json!(3), 0.4), "live")
+        .unwrap();
+    l.update_order(
+        "a",
+        OrderStatus::Open,
+        &[(OrderField::OrderId, json!("o-1"))],
+    )
+    .unwrap();
+    let before = l.rows().unwrap();
+    let ev_before = l.events().unwrap().len();
+    assert!(matches!(
+        l.insert_order(&intent("a", "Down", json!(1), 0.9), "live"),
+        Err(JournalError::Sqlite(_))
+    ));
+    assert!(matches!(
+        l.update_order(
+            "b",
+            OrderStatus::Filled,
+            &[
+                (OrderField::OrderId, json!("o-1")),
+                (OrderField::Matched, json!(3))
+            ]
+        ),
+        Err(JournalError::Sqlite(_))
+    ));
+    assert_eq!(l.rows().unwrap(), before);
+    assert_eq!(l.events().unwrap().len(), ev_before);
+    l.update_order("b", OrderStatus::Submitting, &[]).unwrap();
+}
+
+#[test]
+fn matched_parse_failure_is_an_error_not_zero() {
+    let p = tmp_db();
+    let l = Ledger::open(&p, "fp1", "live").unwrap();
+    l.insert_order(&intent("bad|1", "Up", json!(5), 0.5), "live")
+        .unwrap();
+    l.conn()
+        .execute("UPDATE orders SET matched='abc' WHERE intent='bad|1'", [])
+        .unwrap();
+    let r = &l.rows().unwrap()[0];
+    assert!(r.matched_f64().is_err());
+    match l.restore_view() {
+        Err(JournalError::BadInput(m)) => assert!(m.contains("bad|1"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+    l.conn()
+        .execute("UPDATE orders SET matched=' 2.5 ' WHERE intent='bad|1'", [])
+        .unwrap();
+    assert_eq!(l.rows().unwrap()[0].matched_f64().unwrap(), 2.5);
+    l.conn()
+        .execute("UPDATE orders SET matched='' WHERE intent='bad|1'", [])
+        .unwrap();
+    assert_eq!(l.rows().unwrap()[0].matched_f64().unwrap(), 0.0);
+}
+
+#[test]
+fn decision_round_trip_keeps_17_digit_floats() {
+    let p = tmp_db();
+    let l = Ledger::open(&p, "fp1", "live").unwrap();
+    let mut it = intent("d", "Up", json!(5), 0.5);
+    it.insert("ts".into(), json!(1702101230.3037345));
+    it.insert("q".into(), json!(0.9862504999999999));
+    l.insert_order(&it, "live").unwrap();
+    let r = &l.rows().unwrap()[0];
+    let back = r.decision_json().unwrap();
+    assert_eq!(back["ts"].as_f64(), Some(1702101230.3037345));
+    assert_eq!(back["q"].as_f64(), Some(0.9862504999999999));
+    assert_eq!(py_json_dumps(&back), r.decision);
+    assert!(r.decision.contains("\"ts\": 1702101230.3037345, "));
+    assert_eq!(r.created, 1702101230.3037345);
+}
+
+#[test]
+fn old_ledger_missing_columns_refused() {
+    let p = tmp_db();
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    {
+        let c = Connection::open(&p).unwrap();
+        c.execute_batch(
+            "CREATE TABLE orders(intent TEXT PRIMARY KEY, market TEXT NOT NULL, token TEXT NOT NULL,
+               created REAL NOT NULL, day TEXT NOT NULL, status TEXT NOT NULL, order_id TEXT UNIQUE,
+               quantity TEXT NOT NULL, price TEXT NOT NULL, cap TEXT NOT NULL, matched TEXT NOT NULL DEFAULT '0',
+               charge TEXT NOT NULL, decision TEXT NOT NULL);",
+        )
+        .unwrap();
+    }
+    match Ledger::open(&p, "fp1", "live") {
+        Err(JournalError::SchemaMismatch(m)) => {
+            assert_eq!(m, "orders 缺列 tier,outcome,action,avg_price,fee,mode");
+        }
+        Err(e) => panic!("wrong error {e}"),
+        Ok(_) => panic!("must refuse"),
+    }
 }

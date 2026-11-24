@@ -26,14 +26,8 @@ pub fn py_float_repr(x: f64) -> String {
     if x.is_infinite() {
         return if x > 0.0 { "inf".into() } else { "-inf".into() };
     }
-    let s = format!("{x:e}");
-    let (neg, s) = match s.strip_prefix('-') {
-        Some(r) => (true, r),
-        None => (false, s.as_str()),
-    };
-    let (mant, exp) = s.split_once('e').unwrap_or((s, "0"));
-    let exp: i32 = exp.parse().unwrap_or(0);
-    let digits: String = mant.chars().filter(|c| *c != '.').collect();
+    let neg = x.is_sign_negative();
+    let (digits, exp) = shortest_digits(x.abs());
     let mut out = String::with_capacity(digits.len() + 8);
     if neg {
         out.push('-');
@@ -66,9 +60,51 @@ pub fn py_float_repr(x: f64) -> String {
     out
 }
 
+fn split_exp(s: &str) -> (String, i32) {
+    let (mant, exp) = s.split_once('e').unwrap_or((s, "0"));
+    let digits: String = mant.chars().filter(|c| *c != '.').collect();
+    (digits, exp.parse().unwrap_or(0))
+}
+
+fn shortest_digits(x: f64) -> (String, i32) {
+    let short = format!("{x:e}");
+    let (sd, se) = split_exp(&short);
+    let n = sd.len();
+    let exact = format!("{:.*e}", n - 1, x);
+    if exact.parse::<f64>().ok() != Some(x) {
+        return (sd, se);
+    }
+    let (mut d, e) = split_exp(&exact);
+    while d.len() > 1 && d.ends_with('0') {
+        d.pop();
+    }
+    (d, e)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[allow(clippy::excessive_precision)]
+    fn float_repr_ties_round_half_even() {
+        assert_eq!(py_float_repr(1828523348.36328125), "1828523348.3632812");
+        assert_eq!(py_float_repr(0.71619415283203125), "0.7161941528320312");
+        assert_eq!(py_float_repr(195675553085686.125), "195675553085686.12");
+        for k in [1u64, 3, 5, 77, 129, 255] {
+            let x = 1_800_000_000.0 + k as f64 / 256.0;
+            assert_eq!(py_float_repr(x).parse::<f64>().unwrap(), x);
+        }
+        for k in [1u64, 3, 12345, 131071] {
+            let x = k as f64 / 131072.0;
+            assert_eq!(py_float_repr(x).parse::<f64>().unwrap(), x);
+        }
+        assert_eq!(
+            py_float_repr(1_800_000_000.0 + 3.0 / 256.0),
+            "1800000000.0117188"
+        );
+        assert_eq!(py_float_repr(93_877.0 / 131_072.0), "0.7162246704101562");
+    }
 
     #[test]
     fn float_repr_matches_python() {

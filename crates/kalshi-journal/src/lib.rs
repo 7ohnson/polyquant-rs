@@ -1,5 +1,6 @@
 pub mod pyjson;
 
+use std::collections::HashSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -8,9 +9,102 @@ use rusqlite::types::ValueRef;
 use rusqlite::{params, Connection, OptionalExtension, Params, Row};
 use serde_json::{Map, Value};
 
-pub use pyjson::py_json_dumps;
+pub use pyjson::{py_json_dumps, py_json_loads};
 
 pub const ACTIVE: [&str; 4] = ["PREPARING", "SUBMITTING", "UNKNOWN", "OPEN"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OrderStatus {
+    Preparing,
+    Submitting,
+    Open,
+    Unknown,
+    Filled,
+    Cancelled,
+    Rejected,
+}
+
+impl OrderStatus {
+    pub const ALL: [OrderStatus; 7] = [
+        OrderStatus::Preparing,
+        OrderStatus::Submitting,
+        OrderStatus::Open,
+        OrderStatus::Unknown,
+        OrderStatus::Filled,
+        OrderStatus::Cancelled,
+        OrderStatus::Rejected,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            OrderStatus::Preparing => "PREPARING",
+            OrderStatus::Submitting => "SUBMITTING",
+            OrderStatus::Open => "OPEN",
+            OrderStatus::Unknown => "UNKNOWN",
+            OrderStatus::Filled => "FILLED",
+            OrderStatus::Cancelled => "CANCELLED",
+            OrderStatus::Rejected => "REJECTED",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|x| x.as_str() == s)
+    }
+
+    pub fn is_active(self) -> bool {
+        ACTIVE.contains(&self.as_str())
+    }
+}
+
+pub const TABLE_COLUMNS: [(&str, &[&str]); 6] = [
+    ("meta", &["k", "v"]),
+    (
+        "orders",
+        &[
+            "intent",
+            "market",
+            "token",
+            "created",
+            "day",
+            "status",
+            "order_id",
+            "quantity",
+            "price",
+            "cap",
+            "matched",
+            "charge",
+            "decision",
+            "tier",
+            "outcome",
+            "action",
+            "avg_price",
+            "fee",
+            "mode",
+        ],
+    ),
+    ("events", &["seq", "at", "intent", "kind", "data"]),
+    ("fills", &["trade_id", "order_id", "payload"]),
+    (
+        "shadow_legs",
+        &[
+            "market", "tier", "side", "at", "shares", "matched", "price", "fee", "facts", "result",
+            "pnl",
+        ],
+    ),
+    (
+        "settlements",
+        &[
+            "market",
+            "close_ts",
+            "day",
+            "result",
+            "expiration_value",
+            "pnl",
+            "source",
+            "at",
+        ],
+    ),
+];
 
 pub const META_HALT: &str = "halt";
 pub const META_MODE: &str = "mode";
@@ -40,6 +134,7 @@ pub enum JournalError {
         stored: String,
         current: String,
     },
+    SchemaMismatch(String),
     BadInput(String),
     Sqlite(rusqlite::Error),
     Io(std::io::Error),
@@ -57,6 +152,7 @@ impl fmt::Display for JournalError {
                 "[拒跑] 账本 {} 的配置指纹 {stored} != 当前 {current},换新账本",
                 path.display()
             ),
+            JournalError::SchemaMismatch(m) => write!(f, "[拒跑] 账本表结构不符: {m}"),
             JournalError::BadInput(m) => write!(f, "账本输入不合法: {m}"),
             JournalError::Sqlite(e) => write!(f, "sqlite: {e}"),
             JournalError::Io(e) => write!(f, "io: {e}"),
@@ -168,16 +264,27 @@ impl OrderRow {
         ACTIVE.contains(&self.status.as_str())
     }
 
-    pub fn matched_f64(&self) -> f64 {
+    pub fn matched_f64(&self) -> Result<f64> {
         match self.matched.as_deref() {
-            None | Some("") => 0.0,
-            Some(s) => s.parse().unwrap_or(0.0),
+            None | Some("") => Ok(0.0),
+            Some(s) => match py_float_parse(s) {
+                Some(x) if x.is_finite() => Ok(x),
+                _ => Err(JournalError::BadInput(format!(
+                    "订单 {} 的 matched 文本 {s:?} 解析不了",
+                    self.intent
+                ))),
+            },
         }
     }
 
+    pub fn status_enum(&self) -> Option<OrderStatus> {
+        OrderStatus::parse(&self.status)
+    }
+
     pub fn decision_json(&self) -> Result<Value> {
-        serde_json::from_str(&self.decision)
-            .map_err(|e| JournalError::BadInput(format!("decision 不是 JSON: {e}")))
+        py_json_loads(&self.decision).map_err(|e| {
+            JournalError::BadInput(format!("订单 {} 的 decision 不是 JSON: {e}", self.intent))
+        })
     }
 
     fn from_row(r: &Row<'_>) -> rusqlite::Result<Self> {
@@ -259,6 +366,7 @@ impl Ledger {
         let db = Connection::open(&path)?;
         let _: String = db.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
         db.execute_batch(SCHEMA)?;
+        check_columns(&db)?;
         let me = Ledger {
             db,
             path,
@@ -363,7 +471,7 @@ impl Ledger {
         data: &Value,
         at: Option<f64>,
     ) -> Result<()> {
-        let at = at.unwrap_or_else(|| self.now());
+        let at = finite("event at", at.unwrap_or_else(|| self.now()))?;
         self.db.execute(
             "INSERT INTO events(at,intent,kind,data) VALUES(?,?,?,?)",
             params![at, intent, kind, py_json_dumps(data)],
@@ -382,7 +490,7 @@ impl Ledger {
         let ts = req_num(it, "ts")?;
         let shares = req_num(it, "shares")?;
         let limit = req_num(it, "limit")?;
-        let cap = shares * (limit + fee_per_share(limit));
+        let cap = finite("cap", shares * (limit + fee_per_share(limit)))?;
         let cap_s = py_float_repr(py_round_n(cap, 4));
         let token = format!("{ticker}{}", if side == "Up" { ":yes" } else { ":no" });
         self.db.execute(
@@ -413,13 +521,27 @@ impl Ledger {
     pub fn update_order(
         &self,
         intent: &str,
-        status: &str,
+        status: OrderStatus,
         fields: &[(OrderField, Value)],
     ) -> Result<()> {
-        for (i, (f, _)) in fields.iter().enumerate() {
+        let status = status.as_str();
+        for (i, (f, v)) in fields.iter().enumerate() {
             if fields[..i].iter().any(|(g, _)| g == f) {
                 return Err(JournalError::BadInput(format!(
                     "update_order 字段重复: {}",
+                    f.column()
+                )));
+            }
+            let ok = match f {
+                OrderField::Matched | OrderField::Charge => v.as_f64().is_some_and(f64::is_finite),
+                OrderField::AvgPrice | OrderField::Fee => {
+                    v.is_null() || v.as_f64().is_some_and(f64::is_finite)
+                }
+                OrderField::OrderId => v.is_null() || v.is_string(),
+            };
+            if !ok {
+                return Err(JournalError::BadInput(format!(
+                    "update_order {} 的值不合法: {v}",
                     f.column()
                 )));
             }
@@ -482,16 +604,16 @@ impl Ledger {
     }
 
     pub fn restore_view(&self) -> Result<RestoreView> {
-        let settled = self.settled()?;
+        let settled: HashSet<String> = self.settled()?.into_iter().map(|s| s.market).collect();
         let mut v = RestoreView::default();
         for r in self.rows()? {
-            if settled.iter().any(|s| s.market == r.market) {
+            if settled.contains(&r.market) {
                 continue;
             }
             if r.is_active() {
                 v.active.push(r.clone());
             }
-            if r.matched_f64() > 0.0 {
+            if r.matched_f64()? > 0.0 {
                 v.filled.push(r.clone());
             }
             v.unsettled.push(r);
@@ -520,6 +642,8 @@ impl Ledger {
         pnl: f64,
         source: &str,
     ) -> Result<()> {
+        let close_ts = finite("settle close_ts", close_ts)?;
+        let pnl = finite("settle pnl", pnl)?;
         let ev_s = if ev.is_null() { None } else { Some(py_str(ev)) };
         self.db.execute(
             "INSERT OR REPLACE INTO settlements VALUES(?,?,?,?,?,?,?,?)",
@@ -540,24 +664,20 @@ impl Ledger {
     pub fn settled(&self) -> Result<Vec<SettlementRow>> {
         let mut st = self.db.prepare("SELECT * FROM settlements")?;
         let rows = st
-            .query_map([], |r| {
-                Ok(SettlementRow {
-                    market: text(r, "market")?.unwrap_or_default(),
-                    close_ts: real(r, "close_ts")?,
-                    day: text(r, "day")?,
-                    result: text(r, "result")?,
-                    expiration_value: text(r, "expiration_value")?,
-                    pnl: text(r, "pnl")?,
-                    source: text(r, "source")?,
-                    at: real(r, "at")?,
-                })
-            })?
+            .query_map([], settlement_row)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
 
     pub fn settlement(&self, market: &str) -> Result<Option<SettlementRow>> {
-        Ok(self.settled()?.into_iter().find(|s| s.market == market))
+        Ok(self
+            .db
+            .query_row(
+                "SELECT * FROM settlements WHERE market=?",
+                [market],
+                settlement_row,
+            )
+            .optional()?)
     }
 
     // ---------------- shadow legs
@@ -574,10 +694,11 @@ impl Ledger {
         };
         let at: Option<f64> = match &leg["at"] {
             Value::Null => None,
-            v => Some(
+            v => Some(finite(
+                "shadow leg at",
                 v.as_f64()
                     .ok_or_else(|| JournalError::BadInput("shadow leg at 不是数".into()))?,
-            ),
+            )?),
         };
         let price = if leg["price"].is_null() {
             None
@@ -609,6 +730,7 @@ impl Ledger {
         result: &str,
         pnl: f64,
     ) -> Result<()> {
+        let pnl = finite("settle_shadow_leg pnl", pnl)?;
         self.db.execute(
             "UPDATE shadow_legs SET result=?, pnl=? WHERE market=? AND tier=?",
             params![result, py_float_repr(py_round_n(pnl, 6)), market, tier],
@@ -648,9 +770,57 @@ fn req_str<'a>(it: &'a Map<String, Value>, k: &str) -> Result<&'a str> {
 }
 
 fn req_num(it: &Map<String, Value>, k: &str) -> Result<f64> {
-    it.get(k)
+    let x = it
+        .get(k)
         .and_then(Value::as_f64)
-        .ok_or_else(|| JournalError::BadInput(format!("下单意图缺数值字段 {k}")))
+        .ok_or_else(|| JournalError::BadInput(format!("下单意图缺数值字段 {k}")))?;
+    finite(k, x)
+}
+
+fn finite(what: &str, x: f64) -> Result<f64> {
+    if x.is_finite() {
+        Ok(x)
+    } else {
+        Err(JournalError::BadInput(format!("{what} 不是有限数: {x}")))
+    }
+}
+
+fn py_float_parse(s: &str) -> Option<f64> {
+    s.trim().parse().ok()
+}
+
+fn settlement_row(r: &Row<'_>) -> rusqlite::Result<SettlementRow> {
+    Ok(SettlementRow {
+        market: text(r, "market")?.unwrap_or_default(),
+        close_ts: real(r, "close_ts")?,
+        day: text(r, "day")?,
+        result: text(r, "result")?,
+        expiration_value: text(r, "expiration_value")?,
+        pnl: text(r, "pnl")?,
+        source: text(r, "source")?,
+        at: real(r, "at")?,
+    })
+}
+
+fn check_columns(db: &Connection) -> Result<()> {
+    for (table, cols) in TABLE_COLUMNS {
+        let mut st = db.prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))?;
+        let have: HashSet<String> = st
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let missing: Vec<&str> = cols
+            .iter()
+            .copied()
+            .filter(|c| !have.contains(*c))
+            .collect();
+        if !missing.is_empty() {
+            return Err(JournalError::SchemaMismatch(format!(
+                "{table} 缺列 {}",
+                missing.join(",")
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn text_at(r: &Row<'_>, i: usize) -> rusqlite::Result<Option<String>> {

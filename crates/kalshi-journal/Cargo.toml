@@ -12,6 +12,6 @@ kalshi-core = { path = "../kalshi-core" }
 rusqlite.workspace = true
 serde_json.workspace = true
 
-[[bin]]
+[[example]]
 name = "journal-parity"
-path = "src/bin/journal_parity.rs"
+path = "examples/journal_parity.rs"

@@ -2,7 +2,10 @@ use std::io::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use kalshi_journal::{JournalError, Ledger, OrderField, OrderRow};
+use kalshi_core::pyfmt::{py_float_repr, py_round_n};
+use kalshi_journal::{
+    py_json_dumps, py_json_loads, JournalError, Ledger, OrderField, OrderRow, OrderStatus,
+};
 use serde_json::{json, Map, Value};
 
 fn s<'a>(op: &'a Value, k: &str) -> &'a str {
@@ -28,28 +31,9 @@ fn obj(op: &Value, k: &str) -> Map<String, Value> {
         .unwrap_or_else(|| panic!("op 缺对象 {k}: {op}"))
 }
 
-fn unwrap_floats(v: Value) -> Value {
-    match v {
-        Value::Object(m) => {
-            if m.len() == 1 {
-                if let Some(Value::String(s)) = m.get("$f") {
-                    let x: f64 = s.parse().unwrap_or_else(|_| panic!("坏浮点 {s}"));
-                    return serde_json::Number::from_f64(x)
-                        .map(Value::Number)
-                        .unwrap_or_else(|| panic!("非有限浮点 {s}"));
-                }
-            }
-            Value::Object(m.into_iter().map(|(k, x)| (k, unwrap_floats(x))).collect())
-        }
-        Value::Array(a) => Value::Array(a.into_iter().map(unwrap_floats).collect()),
-        other => other,
-    }
-}
-
 fn run_ops(db: &str, ops_path: &str) -> i32 {
-    let ops: Value = serde_json::from_str(&std::fs::read_to_string(ops_path).expect("读 ops"))
-        .expect("ops JSON");
-    let ops: Vec<Value> = match unwrap_floats(ops) {
+    let ops = py_json_loads(&std::fs::read_to_string(ops_path).expect("读 ops")).expect("ops JSON");
+    let ops: Vec<Value> = match ops {
         Value::Array(a) => a,
         _ => panic!("ops 不是数组"),
     };
@@ -110,7 +94,11 @@ fn run_ops(db: &str, ops_path: &str) -> i32 {
                         )
                     })
                     .collect();
-                l.update_order(s(op, "intent"), s(op, "status"), &kw)
+                let st = s(op, "status");
+                match OrderStatus::parse(st) {
+                    Some(st) => l.update_order(s(op, "intent"), st, &kw),
+                    None => Err(JournalError::BadInput(format!("状态 {st} 不在集合里"))),
+                }
             }
             "add_fill" => l.add_fill(s(op, "trade_id"), opt_s(op, "order_id"), &op["payload"]),
             "settle" => l.settle(
@@ -130,7 +118,11 @@ fn run_ops(db: &str, ops_path: &str) -> i32 {
             ),
             other => panic!("未知 op {other}"),
         };
-        r.unwrap_or_else(|e| panic!("{name}: {e}"));
+        if op.get("expect_error").and_then(Value::as_bool) == Some(true) {
+            assert!(r.is_err(), "{name} 应当报错: {op}");
+        } else {
+            r.unwrap_or_else(|e| panic!("{name}: {e}"));
+        }
     }
     0
 }
@@ -168,7 +160,7 @@ fn dump(db: &str, fp: &str, mode: &str) -> i32 {
             "seq": e.seq, "at": e.at, "intent": e.intent, "kind": e.kind, "data": e.data,
         })).collect::<Vec<_>>(),
     });
-    println!("{out}");
+    println!("{}", py_json_dumps(&out));
     0
 }
 
@@ -183,10 +175,65 @@ fn crash(db: &str) -> i32 {
         l.insert_order(it.as_object().unwrap(), "live")
             .expect("insert");
         writeln!(out, "committed {id} PREPARING").unwrap();
-        l.update_order(&id, "SUBMITTING", &[]).expect("submitting");
+        l.update_order(&id, OrderStatus::Submitting, &[])
+            .expect("submitting");
         writeln!(out, "committed {id} SUBMITTING").unwrap();
         out.flush().unwrap();
     }
+    0
+}
+
+fn writer(db: &str, n: u64) -> i32 {
+    let l = Ledger::open(db, "conc-fp", "live").expect("open");
+    for i in 0..n {
+        let id = format!("w{i:06}");
+        let it = json!({"intent": id, "ticker": format!("KXBTC15M-W{}", i / 8), "side": "Down",
+                        "ts": 1_800_000_000.0 + i as f64 * 0.1, "shares": 5, "limit": 0.42, "tier": "kplive",
+                        "action": "buy"});
+        l.insert_order(it.as_object().unwrap(), "live")
+            .expect("insert");
+        l.update_order(
+            &id,
+            OrderStatus::Filled,
+            &[
+                (OrderField::OrderId, json!(format!("o-{i}"))),
+                (OrderField::Matched, json!(5)),
+                (OrderField::AvgPrice, json!(0.41)),
+                (OrderField::Fee, json!(0.09)),
+                (OrderField::Charge, json!(py_round_n(5.0 * 0.41 + 0.09, 6))),
+            ],
+        )
+        .expect("fill");
+    }
+    println!("done");
+    0
+}
+
+fn repr_batch(inp: &str, out: &str) -> i32 {
+    let mut o = String::new();
+    for line in std::fs::read_to_string(inp).expect("读输入").lines() {
+        let x = f64::from_bits(u64::from_str_radix(line.trim(), 16).expect("十六进制"));
+        o.push_str(&format!(
+            "{}\t{}\t{}\n",
+            py_float_repr(x),
+            py_float_repr(py_round_n(x, 4)),
+            py_float_repr(py_round_n(x, 6))
+        ));
+    }
+    std::fs::write(out, o).expect("写输出");
+    0
+}
+
+fn json_batch(inp: &str, out: &str) -> i32 {
+    let mut o = String::new();
+    for line in std::fs::read_to_string(inp).expect("读输入").lines() {
+        match py_json_loads(line) {
+            Ok(v) => o.push_str(&py_json_dumps(&v)),
+            Err(_) => o.push_str("ERR"),
+        }
+        o.push('\n');
+    }
+    std::fs::write(out, o).expect("写输出");
     0
 }
 
@@ -196,9 +243,13 @@ fn main() {
         Some("ops") if a.len() == 4 => run_ops(&a[2], &a[3]),
         Some("dump") if a.len() == 5 => dump(&a[2], &a[3], &a[4]),
         Some("crash") if a.len() == 3 => crash(&a[2]),
+        Some("writer") if a.len() == 4 => writer(&a[2], a[3].parse().expect("n")),
+        Some("repr") if a.len() == 4 => repr_batch(&a[2], &a[3]),
+        Some("jsonrt") if a.len() == 4 => json_batch(&a[2], &a[3]),
         _ => {
             eprintln!(
-                "用法: journal-parity ops <db> <ops.json> | dump <db> <fingerprint> <mode> | crash <db>"
+                "用法: journal-parity ops <db> <ops.json> | dump <db> <fp> <mode> | crash <db> | writer <db> <n> \
+                 | repr <in> <out> | jsonrt <in> <out>"
             );
             2
         }
