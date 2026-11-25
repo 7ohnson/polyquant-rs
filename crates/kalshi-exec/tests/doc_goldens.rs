@@ -45,10 +45,7 @@ async fn reject_bodies_classified() {
         (
             409,
             g!("reject_market_inactive_409.json"),
-            SubmitOutcome::Rejected {
-                class: RejectClass::Other,
-                code: 409,
-            },
+            SubmitOutcome::Uncertain { code: 409 },
         ),
     ];
     for (i, (code, body, want)) in cases.into_iter().enumerate() {

@@ -729,6 +729,28 @@ impl Ledger {
         fields: &[OrderSet],
         audit: Option<(&str, &Value)>,
     ) -> Result<bool> {
+        self.update_order_guarded_meta(
+            intent,
+            expect_status,
+            max_matched,
+            status,
+            fields,
+            audit,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    pub fn update_order_guarded_meta(
+        &self,
+        intent: &str,
+        expect_status: &[OrderStatus],
+        max_matched: Option<f64>,
+        status: OrderStatus,
+        fields: &[OrderSet],
+        audit: Option<(&str, &Value)>,
+        meta_edit: Option<(&str, &dyn Fn(Option<String>) -> Option<String>)>,
+    ) -> Result<bool> {
         if expect_status.is_empty() {
             return Err(JournalError::BadInput(
                 "update_order_guarded 没给期望状态".into(),
@@ -776,7 +798,14 @@ impl Ledger {
             );
         }
         let at = self.now();
-        let tx = self.db.unchecked_transaction()?;
+        let tx = if meta_edit.is_some() {
+            rusqlite::Transaction::new_unchecked(
+                &self.db,
+                rusqlite::TransactionBehavior::Immediate,
+            )?
+        } else {
+            self.db.unchecked_transaction()?
+        };
         let n = tx.execute(
             &format!("UPDATE orders SET status=?{sets} WHERE intent=?{guard}"),
             rusqlite::params_from_iter(vals.iter()),
@@ -784,6 +813,20 @@ impl Ledger {
         if n == 0 {
             drop(tx);
             return Ok(false);
+        }
+        if let Some((k, f)) = meta_edit {
+            let old: Option<String> = tx
+                .query_row("SELECT v FROM meta WHERE k=?", [k], |r| text_at(r, 0))
+                .optional()?
+                .flatten();
+            match f(old) {
+                Some(v) => {
+                    tx.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", params![k, v])?;
+                }
+                None => {
+                    tx.execute("DELETE FROM meta WHERE k=?", [k])?;
+                }
+            }
         }
         if let Some((kind, d)) = audit {
             tx.execute(

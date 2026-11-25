@@ -106,6 +106,68 @@ pub enum SubmitOutcome {
     Rejected { class: RejectClass, code: u16 },
     Unknown,
     Duplicate,
+    Uncertain { code: u16 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RejectKind {
+    Duplicate,
+    Certain,
+    Uncertain,
+}
+
+pub const META_FILL_MISMATCH: &str = "exec_fill_mismatch";
+const ZERO_RECHECK_S: f64 = 5.0;
+
+pub const META_ERR_STREAK: &str = "exec_err_streak";
+pub const FILL_PENDING_HALT: &str = "reconcile_fill_pending";
+
+pub fn fill_mismatches(ledger: &Ledger) -> Result<BTreeMap<String, Value>> {
+    Ok(parse_mismatches(ledger.meta(META_FILL_MISMATCH)?))
+}
+
+fn parse_mismatches(raw: Option<String>) -> BTreeMap<String, Value> {
+    match raw {
+        None => BTreeMap::new(),
+        Some(s) => match serde_json::from_str::<Value>(&s) {
+            Ok(Value::Object(m)) => m.into_iter().collect(),
+            _ => BTreeMap::from([("<meta 读不懂>".to_string(), Value::String(s))]),
+        },
+    }
+}
+
+fn dump_mismatches(m: &BTreeMap<String, Value>) -> Option<String> {
+    if m.is_empty() {
+        None
+    } else {
+        Some(Value::Object(m.clone().into_iter().collect()).to_string())
+    }
+}
+
+pub fn classify_reject(code: u16, text: &str) -> RejectKind {
+    if is_duplicate_reject(code, text) {
+        return RejectKind::Duplicate;
+    }
+    match code {
+        429 | 401 => RejectKind::Certain,
+        400 | 403 | 404 | 422 => {
+            let v: Option<Value> = serde_json::from_str(text.trim()).ok();
+            let has_code = |o: &Value| {
+                o.get("code")
+                    .and_then(Value::as_str)
+                    .is_some_and(|c| !c.trim().is_empty())
+            };
+            match v {
+                Some(o)
+                    if o.is_object() && (has_code(&o) || o.get("error").is_some_and(has_code)) =>
+                {
+                    RejectKind::Certain
+                }
+                _ => RejectKind::Uncertain,
+            }
+        }
+        _ => RejectKind::Uncertain,
+    }
 }
 
 #[derive(Debug)]
@@ -247,6 +309,7 @@ pub struct Executor {
     unknowns: BTreeMap<String, Unknown>,
     markets: BTreeMap<String, f64>,
     settled_local: HashSet<String>,
+    settled_zero: HashMap<String, f64>,
     settle_polled: HashMap<String, f64>,
     sent: HashSet<String>,
     counters: Counters,
@@ -276,6 +339,7 @@ impl Executor {
             unknowns: BTreeMap::new(),
             markets: BTreeMap::new(),
             settled_local: HashSet::new(),
+            settled_zero: HashMap::new(),
             settle_polled: HashMap::new(),
             sent: HashSet::new(),
             counters: Counters::default(),
@@ -352,18 +416,49 @@ impl Executor {
         apply_result_on(&self.ledger, intent, status, order_id, matched, price, fee)
     }
 
+    fn stored_err_streak(&self) -> Result<u32> {
+        Ok(self
+            .ledger
+            .meta(META_ERR_STREAK)?
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .unwrap_or(0))
+    }
+
     fn note_error(&mut self, ok: bool) -> Result<()> {
         if ok {
             self.counters.err_streak = 0;
+            if self.ledger.meta(META_ERR_STREAK)?.is_some() {
+                self.ledger.del_meta(META_ERR_STREAK)?;
+            }
             return Ok(());
         }
-        self.counters.err_streak += 1;
+        self.counters.err_streak = self.stored_err_streak()? + 1;
+        self.ledger.set_meta(
+            META_ERR_STREAK,
+            &self.counters.err_streak.to_string(),
+            false,
+        )?;
         self.counters.order_errors += 1;
         let n = self.counters.err_streak;
         if n >= self.cfg.error_halt_n && self.ledger.latch_halt(&format!("order_errors:{n}"))? {
             self.event(None, "halt", json!({"code": "order_errors", "n": n}))?;
         }
         Ok(())
+    }
+
+    fn latch_if_fill_pending(&mut self) -> Result<bool> {
+        let pend = fill_mismatches(&self.ledger)?;
+        if pend.is_empty() {
+            return Ok(false);
+        }
+        if self.ledger.latch_halt(FILL_PENDING_HALT)? {
+            self.event(
+                None,
+                "halt",
+                json!({"code": FILL_PENDING_HALT, "intents": pend.keys().collect::<Vec<_>>()}),
+            )?;
+        }
+        Ok(true)
     }
 
     fn row(&self, intent: &str) -> Result<Option<OrderRow>> {
@@ -494,6 +589,9 @@ impl Executor {
         req.validate()?;
         if let Some(h) = self.ledger.halt()?.filter(|h| !h.is_empty()) {
             return Err(ExecError::Halted(h));
+        }
+        if self.latch_if_fill_pending()? {
+            return Err(ExecError::Halted(FILL_PENDING_HALT.into()));
         }
         let now = self.clock.wall();
         let stale = if now >= req.close_ts {
@@ -653,18 +751,33 @@ impl Executor {
         if code == 408 || code >= 500 {
             return self.on_unknown(req, cid, &err, None);
         }
-        if is_duplicate_reject(code, text) {
-            self.counters.duplicate_rejects += 1;
-            self.counters.unknown_total += 1;
-            self.counters.unknown_streak += 1;
-            self.event(
-                Some(&req.intent),
-                "duplicate_client_order_id",
-                json!({"error": err, "client_id": cid}),
-            )?;
-            self.apply_result(&req.intent, OrderStatus::Unknown, None, 0.0, None, 0.0)?;
-            self.track_unknown(&req.intent, &req.ticker, None);
-            return Ok(SubmitOutcome::Duplicate);
+        match classify_reject(code, text) {
+            RejectKind::Duplicate => {
+                self.counters.duplicate_rejects += 1;
+                self.counters.unknown_total += 1;
+                self.counters.unknown_streak += 1;
+                self.event(
+                    Some(&req.intent),
+                    "duplicate_client_order_id",
+                    json!({"error": err, "client_id": cid}),
+                )?;
+                self.apply_result(&req.intent, OrderStatus::Unknown, None, 0.0, None, 0.0)?;
+                self.track_unknown(&req.intent, &req.ticker, None);
+                return Ok(SubmitOutcome::Duplicate);
+            }
+            RejectKind::Uncertain => {
+                self.counters.unknown_total += 1;
+                self.counters.unknown_streak += 1;
+                self.event(
+                    Some(&req.intent),
+                    "reject_uncertain",
+                    json!({"error": err, "client_id": cid, "code": code}),
+                )?;
+                self.apply_result(&req.intent, OrderStatus::Unknown, None, 0.0, None, 0.0)?;
+                self.track_unknown(&req.intent, &req.ticker, None);
+                return Ok(SubmitOutcome::Uncertain { code });
+            }
+            RejectKind::Certain => {}
         }
         self.event(Some(&req.intent), "rejected", json!({"error": err}))?;
         self.apply_result(&req.intent, OrderStatus::Rejected, None, 0.0, None, 0.0)?;
@@ -763,6 +876,7 @@ impl Executor {
             self.event(None, "halt", json!({"code": "open_order_unresolved"}))?;
             rep.open_halt = true;
         }
+        self.latch_if_fill_pending()?;
         Ok(rep)
     }
 
@@ -849,7 +963,17 @@ impl Executor {
             Ok(m) => m,
             Err(e) => return Ok(Err(format!("账本 matched 解析不了: {e}"))),
         };
-        if (view.fill - m).abs() > 1e-6 {
+        let differs = (view.fill - m).abs() > 1e-6;
+        let mismatch = differs && !row.is_active();
+        if differs && !mismatch {
+            self.event(
+                Some(intent),
+                "reconcile_mismatch_inflight",
+                json!({"ledger": row.matched, "exchange": o.get("fill_count_fp").cloned().unwrap_or(Value::Null),
+                       "status": row.status}),
+            )?;
+        }
+        if mismatch {
             self.counters.reconcile_mismatch += 1;
             self.event(
                 Some(intent),
@@ -861,14 +985,32 @@ impl Executor {
             } else {
                 "reconcile_fill_below_ledger"
             };
+            let exch = o.get("fill_count_fp").cloned().unwrap_or(Value::Null);
+            let entry = json!({"ledger": row.matched, "exchange": exch, "ledger_fill": m, "exchange_fill": view.fill,
+                               "code": code, "at": self.ledger.now()});
+            let tx = self.ledger.begin_immediate()?;
+            let mut pend = fill_mismatches(&self.ledger)?;
+            pend.insert(intent.to_string(), entry);
+            if let Some(v) = dump_mismatches(&pend) {
+                self.ledger.set_meta(META_FILL_MISMATCH, &v, false)?;
+            }
+            let prev = self.ledger.halt()?.filter(|h| !h.is_empty());
             if self.ledger.latch_halt(code)? {
                 self.event(
                     Some(intent),
                     "halt",
-                    json!({"code": code, "ledger": row.matched, "exchange": o.get("fill_count_fp").cloned().unwrap_or(Value::Null),
+                    json!({"code": code, "ledger": row.matched, "exchange": exch,
                            "exchange_fill": view.fill, "ledger_fill": m}),
                 )?;
+            } else {
+                self.event(
+                    Some(intent),
+                    "fill_mismatch_pending",
+                    json!({"code": code, "ledger": row.matched, "exchange": exch,
+                           "exchange_fill": view.fill, "ledger_fill": m, "halt": prev}),
+                )?;
             }
+            tx.commit().map_err(JournalError::from)?;
         }
         let g = |k: &str| o.get(k).cloned().unwrap_or(Value::Null);
         self.event(
@@ -877,7 +1019,7 @@ impl Executor {
             json!({"status": g("status"), "fill": g("fill_count_fp"), "fees": g("taker_fees_dollars"),
                    "cost": g("taker_fill_cost_dollars")}),
         )?;
-        if view.fill + 1e-9 < m {
+        if differs || view.fill + 1e-9 < m {
             return Ok(Ok(()));
         }
         if let (Some(f), Some(text)) = (view.taker_fees, o.get("taker_fees_dollars")) {
@@ -1207,8 +1349,43 @@ impl Executor {
 
     pub async fn recover(&mut self) -> Result<RecoverReport> {
         let mut rep = RecoverReport::default();
-        for r in self.ledger.rows()? {
+        let all_rows = self.ledger.rows()?;
+        for r in &all_rows {
             self.sent.insert(r.intent.clone());
+        }
+        self.counters.err_streak = self.stored_err_streak()?;
+        let mut checked: HashSet<String> = HashSet::new();
+        for ev in self.ledger.events()? {
+            if ev.kind == "reconcile" || OPERATOR_FILL_EVENTS.contains(&ev.kind.as_str()) {
+                if let Some(i) = ev.intent {
+                    checked.insert(i);
+                }
+            }
+        }
+        let now_mono = self.clock.mono();
+        for r in &all_rows {
+            let terminal = matches!(
+                r.status_enum(),
+                Some(OrderStatus::Filled | OrderStatus::Cancelled)
+            );
+            let oid = r.order_id.clone().filter(|s| !s.is_empty() && id_ok(s));
+            if !terminal || checked.contains(&r.intent) || r.mode.as_deref() != Some(&self.cfg.mode)
+            {
+                continue;
+            }
+            if let Some(oid) = oid {
+                self.event(
+                    Some(&r.intent),
+                    "recover_reconcile",
+                    json!({"order_id": oid, "status": r.status}),
+                )?;
+                self.reconciles.push(Rec {
+                    due: now_mono,
+                    intent: r.intent.clone(),
+                    oid,
+                    tried: 0,
+                });
+            }
         }
         let v = self.ledger.restore_view()?;
         for r in &v.unsettled {
@@ -1302,7 +1479,9 @@ impl Executor {
             .markets
             .iter()
             .filter(|(m, c)| {
-                !self.settled_local.contains(*m) && now >= **c + self.cfg.settle_delay_s
+                !self.settled_local.contains(*m)
+                    && !self.settled_zero.contains_key(*m)
+                    && now >= **c + self.cfg.settle_delay_s
             })
             .map(|(m, c)| (m.clone(), *c))
             .collect();
@@ -1313,12 +1492,45 @@ impl Executor {
                 .unwrap_or(f64::NEG_INFINITY)
         };
         due.sort_by(|a, b| last(&a.0).total_cmp(&last(&b.0)).then(a.1.total_cmp(&b.1)));
-        let mut out = Vec::new();
-        for (m, close_ts) in due.into_iter().take(self.cfg.settle_max_per_poll) {
+        let mono = self.clock.mono();
+        let recheck: Vec<String> = self
+            .settled_zero
+            .iter()
+            .filter(|(_, t)| mono - **t >= ZERO_RECHECK_S)
+            .map(|(m, _)| m.clone())
+            .collect();
+        for m in recheck {
+            let rows = self.ledger.rows_where("market=?", [&m])?;
+            let mut filled = false;
+            for r in &rows {
+                if r.matched_f64()? > 0.0 {
+                    filled = true;
+                }
+            }
+            if filled {
+                self.settled_zero.remove(&m);
+                self.event(
+                    None,
+                    "settle_recheck",
+                    json!({"market": m, "why": "账本里出现了成交 > 0 的单"}),
+                )?;
+            } else {
+                self.settled_zero.insert(m, mono);
+            }
+        }
+        let mut picked = Vec::new();
+        for (m, close_ts) in due {
+            if picked.len() >= self.cfg.settle_max_per_poll {
+                break;
+            }
             if self.ledger.settlement(&m)?.is_some() {
                 self.settled_local.insert(m);
                 continue;
             }
+            picked.push((m, close_ts));
+        }
+        let mut out = Vec::new();
+        for (m, close_ts) in picked {
             let pace = self.bg_pace();
             let r = self.api.market_w(&m, pace).await;
             if !matches!(r, Err(CallError::Deferred(_))) {
@@ -1405,8 +1617,9 @@ impl Executor {
             }
         }
         pnl += 0.0f64.max(py_round_n(held, 6));
-        self.settled_local.insert(market.to_string());
         if legs == 0 {
+            self.settled_zero
+                .insert(market.to_string(), self.clock.mono());
             return Ok(Some(Settled {
                 market: market.to_string(),
                 result: result.to_string(),
@@ -1434,6 +1647,7 @@ impl Executor {
                 )?;
             }
             tx.commit().map_err(JournalError::from)?;
+            self.settled_local.insert(market.to_string());
             return Ok(None);
         }
         self.ledger
@@ -1451,6 +1665,7 @@ impl Executor {
         }
         self.event(None, "settled", Value::Object(data))?;
         tx.commit().map_err(JournalError::from)?;
+        self.settled_local.insert(market.to_string());
         Ok(Some(Settled {
             market: market.to_string(),
             result: result.to_string(),
@@ -1524,6 +1739,33 @@ pub fn exchange_cash_flow(ledger: &Ledger) -> Result<CashFlow> {
     }
     cf.total = cf.trades + cf.payouts;
     Ok(cf)
+}
+
+pub fn payouts_by_market(ledger: &Ledger) -> Result<BTreeMap<String, f64>> {
+    let results: HashMap<String, String> = ledger
+        .settled()?
+        .into_iter()
+        .filter_map(|s| s.result.map(|r| (s.market, r)))
+        .collect();
+    let mut held: HashMap<(String, String), f64> = HashMap::new();
+    for t in trade_cash(ledger)? {
+        if let Some(o) = t.outcome {
+            *held.entry((t.market, o)).or_insert(0.0) += if t.buy { t.fill } else { -t.fill };
+        }
+    }
+    let mut out = BTreeMap::new();
+    for ((market, outcome), n) in held {
+        let win = match results.get(&market).map(String::as_str) {
+            Some("yes") => "Up",
+            Some("no") => "Down",
+            _ => continue,
+        };
+        let p = 0.0f64.max(py_round_n(n, 6));
+        if outcome == win && p > 0.0 {
+            *out.entry(market).or_insert(0.0) += p;
+        }
+    }
+    Ok(out)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1631,7 +1873,11 @@ fn trade_cash(ledger: &Ledger) -> Result<Vec<TradeCash>> {
     Ok(out)
 }
 
-pub const OPERATOR_FILL_EVENTS: [&str; 2] = ["operator_resolve", "operator_correct_fill"];
+pub const OPERATOR_FILL_EVENTS: [&str; 3] = [
+    "operator_resolve",
+    "operator_correct_fill",
+    "operator_confirm_fill",
+];
 
 pub fn is_duplicate_reject(code: u16, text: &str) -> bool {
     let _ = code;
@@ -1708,7 +1954,7 @@ pub const OPERATOR_QTY_TOL: f64 = 1e-6;
 fn operator_can_resolve(ledger: &Ledger, row: &OrderRow) -> Result<bool> {
     Ok(match row.status_enum() {
         Some(OrderStatus::Unknown) => true,
-        Some(OrderStatus::Open) => ledger.halt()?.as_deref() == Some("open_order_unresolved"),
+        Some(OrderStatus::Open) => ledger.is_halted()?,
         _ => false,
     })
 }
@@ -1729,7 +1975,7 @@ fn operator_resolve_on(
     };
     if !operator_can_resolve(ledger, &row)? {
         return bad(format!(
-            "意图号 {intent} 的状态是 {}:只收 UNKNOWN 行,或账本因挂单未决(open_order_unresolved)停机时的 OPEN 行",
+            "意图号 {intent} 的状态是 {}:只收 UNKNOWN 行,或账本停机(任何原因)时的 OPEN 行",
             row.status
         ));
     }
@@ -1906,6 +2152,51 @@ impl OperatorDesk {
         note: &str,
     ) -> Result<Resettled> {
         operator_resettle_on(&self.ledger, market, result, operator, note, "resettle")
+    }
+
+    pub fn confirm_fill(&self, intent: &str, operator: &str, note: &str) -> Result<Value> {
+        let bad = |m: String| Err(ExecError::Operator(m));
+        if operator.trim().is_empty() || note.trim().is_empty() {
+            return bad("操作者与说明都必须给".into());
+        }
+        let l = &self.ledger;
+        let Some(halt) = l.halt()?.filter(|h| !h.is_empty()) else {
+            return bad("账本没有停机闩锁:确认成交数只在停机状态下可用".into());
+        };
+        let Some(row) = l.rows_where("intent=?", [intent])?.into_iter().next() else {
+            return bad(format!("账本里没有意图号 {intent}"));
+        };
+        if !matches!(
+            row.status_enum(),
+            Some(OrderStatus::Filled | OrderStatus::Cancelled)
+        ) {
+            return bad(format!(
+                "意图号 {intent} 的状态是 {}:只确认已了结(FILLED / CANCELLED)的行",
+                row.status
+            ));
+        }
+        let tx = l.begin_immediate()?;
+        let mut pend = fill_mismatches(l)?;
+        let Some(entry) = pend.remove(intent) else {
+            drop(tx);
+            return bad(format!(
+                "意图号 {intent} 没有未了结的成交不一致记录(kplive-op list 看有哪些)"
+            ));
+        };
+        match dump_mismatches(&pend) {
+            Some(v) => l.set_meta(META_FILL_MISMATCH, &v, false)?,
+            None => l.del_meta(META_FILL_MISMATCH)?,
+        }
+        l.event(
+            Some(intent),
+            "operator_confirm_fill",
+            &json!({"operator": operator, "note": note, "halt": halt, "client_id": client_order_id(intent),
+                    "ledger": {"matched": row.matched, "avg_price": row.avg_price, "fee": row.fee, "status": row.status},
+                    "exchange_reading": entry}),
+            None,
+        )?;
+        tx.commit().map_err(JournalError::from)?;
+        Ok(entry)
     }
 
     pub fn correct_fill(
@@ -2223,10 +2514,16 @@ fn operator_correct_fill_on(
         OrderStatus::Cancelled
     };
     let charge = py_round_n(m * price.unwrap_or(0.0) + f, 6);
+    let pending = fill_mismatches(ledger)?.remove(intent);
     let audit = json!({"operator": operator, "note": note, "halt": halt, "client_id": client_order_id(intent),
                        "from_status": row.status, "old": {"matched": row.matched, "avg_price": row.avg_price, "fee": row.fee},
-                       "new": {"matched": m, "avg_price": price, "fee": f}});
-    let done = ledger.update_order_guarded(
+                       "new": {"matched": m, "avg_price": price, "fee": f}, "cleared_mismatch": pending});
+    let drop_entry = |old: Option<String>| {
+        let mut p = parse_mismatches(old);
+        p.remove(intent);
+        dump_mismatches(&p)
+    };
+    let done = ledger.update_order_guarded_meta(
         intent,
         &[from],
         None,
@@ -2238,6 +2535,7 @@ fn operator_correct_fill_on(
             OrderSet::Charge(PyNum::Float(charge)),
         ],
         Some(("operator_correct_fill", &audit)),
+        Some((META_FILL_MISMATCH, &drop_entry)),
     )?;
     if !done {
         return bad(format!(

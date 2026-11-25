@@ -629,6 +629,10 @@ pub struct ExState {
     pub extra_fills: Vec<Value>,
     pub orders_page_size: usize,
     pub market_get_delay: Duration,
+    pub check_balance: bool,
+    pub books: BTreeMap<String, (i64, i64)>,
+    pub payout_hold: bool,
+    pub pending_payout_u: i64,
 }
 
 #[derive(Default)]
@@ -710,8 +714,19 @@ fn auth_ok(
 impl FakeExchange {
     pub fn new(cash_usd: f64) -> Arc<Self> {
         let ex = FakeExchange::default();
-        ex.with(|s| s.cash_u = (cash_usd * 1e6).round() as i64);
+        ex.with(|s| {
+            s.cash_u = (cash_usd * 1e6).round() as i64;
+            s.check_balance = true;
+        });
         Arc::new(ex)
+    }
+
+    pub fn pay_pending(&self) -> f64 {
+        self.with(|s| {
+            let p = std::mem::take(&mut s.pending_payout_u);
+            s.cash_u += p;
+            p as f64 / 1e6
+        })
     }
 
     pub fn with<T>(&self, f: impl FnOnce(&mut ExState) -> T) -> T {
@@ -998,7 +1013,11 @@ impl FakeExchange {
                     if pay {
                         let held = st.positions.remove(&(tk.to_string(), win_yes)).unwrap_or(0);
                         st.positions.remove(&(tk.to_string(), !win_yes));
-                        st.cash_u += held * 10_000;
+                        if st.payout_hold {
+                            st.pending_payout_u += held * 10_000;
+                        } else {
+                            st.cash_u += held * 10_000;
+                        }
                     }
                     Some(json!({"market": {"ticker": tk, "status": if reveal { "determined" } else { "closed" },
                                            "result": result, "expiration_value": ev,
@@ -1122,9 +1141,35 @@ impl FakeExchange {
             }
             _ => plan,
         };
-        let Some((want, fill_bp, ack_override, rest)) = reply else {
+        let Some((mut want, mut fill_bp, ack_override, rest)) = reply else {
             return full(500, err_body("internal_server_error", "unreachable"));
         };
+        if matches!(script, OrderScript::Fill) {
+            if let Some((yb, ya)) = self.with(|st| st.books.get(&ticker).copied()) {
+                let hit = if bid { bp >= ya } else { bp <= yb };
+                fill_bp = if bid { ya } else { yb };
+                if !hit {
+                    want = 0;
+                }
+            }
+        }
+        let short = self.with(|st| {
+            if !st.check_balance || reduce_only || want <= 0 {
+                return false;
+            }
+            let cost = if bid {
+                want * fill_bp
+            } else {
+                want * (10_000 - fill_bp)
+            };
+            cost + taker_fee_u(want, fill_bp) > st.cash_u
+        });
+        if short {
+            return full(
+                400,
+                err_body("insufficient_balance", "insufficient balance"),
+            );
+        }
         let ack = self.with(|st| {
             st.next_id += 1;
             let order_id = format!("fake-{:06}", st.next_id);

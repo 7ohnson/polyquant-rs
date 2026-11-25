@@ -36,9 +36,13 @@ async fn resubmit_refused(e: &mut kalshi_exec::Executor, h: &H, intent: &str) {
     assert_eq!(h.ex.creates(), before);
 }
 
-#[tokio::test]
-async fn crash_at_preparing() {
-    let h = H::new(1000.0, "rec-prep").await;
+async fn crash_at_preparing_in(only_open: bool) {
+    let h = H::new(
+        1000.0,
+        &format!("{}{}", "rec-prep", if only_open { "-oo" } else { "" }),
+    )
+    .await;
+    h.ex.with(|s| s.dup_reject_only_open = only_open);
     {
         let led = h.ledger();
         led.insert_order(
@@ -68,9 +72,13 @@ async fn crash_at_preparing() {
     resubmit_refused(&mut e, &h, "p1").await;
 }
 
-#[tokio::test]
-async fn crash_at_submitting_request_reached_exchange() {
-    let h = H::new(1000.0, "rec-sub-yes").await;
+async fn crash_at_submitting_request_reached_exchange_in(only_open: bool) {
+    let h = H::new(
+        1000.0,
+        &format!("{}{}", "rec-sub-yes", if only_open { "-oo" } else { "" }),
+    )
+    .await;
+    h.ex.with(|s| s.dup_reject_only_open = only_open);
     h.ex.push_script(OrderScript::Timeout {
         executed: true,
         hold: Duration::from_secs(10),
@@ -120,9 +128,13 @@ async fn crash_at_submitting_request_reached_exchange() {
     resubmit_refused(&mut b, &h, "s1").await;
 }
 
-#[tokio::test]
-async fn crash_at_submitting_request_never_sent() {
-    let h = H::new(1000.0, "rec-sub-no").await;
+async fn crash_at_submitting_request_never_sent_in(only_open: bool) {
+    let h = H::new(
+        1000.0,
+        &format!("{}{}", "rec-sub-no", if only_open { "-oo" } else { "" }),
+    )
+    .await;
+    h.ex.with(|s| s.dup_reject_only_open = only_open);
     {
         let led = h.ledger();
         led.insert_order(
@@ -164,9 +176,13 @@ async fn crash_at_submitting_request_never_sent() {
     resubmit_refused(&mut b, &h, "s2").await;
 }
 
-#[tokio::test]
-async fn crash_at_unknown() {
-    let h = H::new(1000.0, "rec-unk").await;
+async fn crash_at_unknown_in(only_open: bool) {
+    let h = H::new(
+        1000.0,
+        &format!("{}{}", "rec-unk", if only_open { "-oo" } else { "" }),
+    )
+    .await;
+    h.ex.with(|s| s.dup_reject_only_open = only_open);
     h.ex.push_script(OrderScript::Timeout {
         executed: true,
         hold: Duration::from_secs(3),
@@ -249,9 +265,13 @@ pub fn seed_open(h: &H, intent: &str, oid: &str, matched_c: i64, on_exchange: bo
     }
 }
 
-#[tokio::test]
-async fn crash_with_open_order() {
-    let h = H::new(1000.0, "rec-open").await;
+async fn crash_with_open_order_in(only_open: bool) {
+    let h = H::new(
+        1000.0,
+        &format!("{}{}", "rec-open", if only_open { "-oo" } else { "" }),
+    )
+    .await;
+    h.ex.with(|s| s.dup_reject_only_open = only_open);
     seed_open(&h, "o1", "open-1", 0, true);
     let mut b = h.exec();
     assert_eq!(b.recover().await.unwrap().open, 1);
@@ -271,9 +291,13 @@ async fn crash_with_open_order() {
     assert_eq!(h.ex.creates(), 0);
 }
 
-#[tokio::test]
-async fn recover_on_python_style_ledger_rows() {
-    let h = H::new(1000.0, "rec-py").await;
+async fn recover_on_python_style_ledger_rows_in(only_open: bool) {
+    let h = H::new(
+        1000.0,
+        &format!("{}{}", "rec-py", if only_open { "-oo" } else { "" }),
+    )
+    .await;
+    h.ex.with(|s| s.dup_reject_only_open = only_open);
     {
         let led = Ledger::open(&h.path, "fp-test", "live").unwrap();
         let mut it = serde_json::Map::new();
@@ -304,4 +328,53 @@ async fn recover_on_python_style_ledger_rows() {
     assert_eq!(row(&b, "abc123").status, "UNKNOWN");
     assert_eq!(b.ledger().halt().unwrap().as_deref(), Some("unknown_order"));
     assert_eq!(h.ex.creates(), 0);
+}
+
+#[tokio::test]
+async fn crash_at_preparing() {
+    crash_at_preparing_in(false).await
+}
+#[tokio::test]
+async fn crash_at_preparing_dup_only_open() {
+    crash_at_preparing_in(true).await
+}
+#[tokio::test]
+async fn crash_at_submitting_request_reached_exchange() {
+    crash_at_submitting_request_reached_exchange_in(false).await
+}
+#[tokio::test]
+async fn crash_at_submitting_request_reached_exchange_dup_only_open() {
+    crash_at_submitting_request_reached_exchange_in(true).await
+}
+#[tokio::test]
+async fn crash_at_submitting_request_never_sent() {
+    crash_at_submitting_request_never_sent_in(false).await
+}
+#[tokio::test]
+async fn crash_at_submitting_request_never_sent_dup_only_open() {
+    crash_at_submitting_request_never_sent_in(true).await
+}
+#[tokio::test]
+async fn crash_at_unknown() {
+    crash_at_unknown_in(false).await
+}
+#[tokio::test]
+async fn crash_at_unknown_dup_only_open() {
+    crash_at_unknown_in(true).await
+}
+#[tokio::test]
+async fn crash_with_open_order() {
+    crash_with_open_order_in(false).await
+}
+#[tokio::test]
+async fn crash_with_open_order_dup_only_open() {
+    crash_with_open_order_in(true).await
+}
+#[tokio::test]
+async fn recover_on_python_style_ledger_rows() {
+    recover_on_python_style_ledger_rows_in(false).await
+}
+#[tokio::test]
+async fn recover_on_python_style_ledger_rows_dup_only_open() {
+    recover_on_python_style_ledger_rows_in(true).await
 }
