@@ -47,10 +47,7 @@ async fn unknown_halt_timer_survives_restart() {
             break;
         }
     }
-    assert_eq!(
-        b.ledger().halt().unwrap().as_deref(),
-        Some("unknown_order")
-    );
+    assert_eq!(b.ledger().halt().unwrap().as_deref(), Some("unknown_order"));
     assert!(halted_after.unwrap() <= 6, "{halted_after:?}");
 }
 
@@ -72,10 +69,7 @@ async fn recovered_unknown_with_clock_back_halts_at_once() {
     b.recover().await.unwrap();
     h.clock.advance(1.0);
     b.tick().await.unwrap();
-    assert_eq!(
-        b.ledger().halt().unwrap().as_deref(),
-        Some("unknown_order")
-    );
+    assert_eq!(b.ledger().halt().unwrap().as_deref(), Some("unknown_order"));
 }
 
 #[tokio::test]
@@ -89,7 +83,11 @@ async fn fill_above_ledger_halts_and_operator_corrects() {
     assert_eq!(row(&e, "a1").matched.as_deref(), Some("3.0"));
     h.clock.advance(1.0);
     e.tick().await.unwrap();
-    assert_eq!(row(&e, "a1").matched.as_deref(), Some("3.0"), "账本数不自动改");
+    assert_eq!(
+        row(&e, "a1").matched.as_deref(),
+        Some("3.0"),
+        "账本数不自动改"
+    );
     assert_eq!(
         e.ledger().halt().unwrap().as_deref(),
         Some("reconcile_fill_above_ledger")
@@ -106,8 +104,12 @@ async fn fill_above_ledger_halts_and_operator_corrects() {
     let rd: serde_json::Value = serde_json::from_str(&rec[0].data).unwrap();
     let fees: f64 = rd["fees"].as_str().unwrap().parse().unwrap();
     let d = desk(&h);
-    assert!(d.correct_fill("a1", 6.0, Some(0.5), fees, "op", "x").is_err());
-    assert!(d.correct_fill("a1", 3.0, Some(0.5), fees, "op", "x").is_err());
+    assert!(d
+        .correct_fill("a1", 6.0, Some(0.5), fees, "op", "x")
+        .is_err());
+    assert!(d
+        .correct_fill("a1", 3.0, Some(0.5), fees, "op", "x")
+        .is_err());
     assert!(d.correct_fill("a1", 5.0, None, fees, "op", "x").is_err());
     assert!(d.correct_fill("a1", 5.0, Some(0.5), fees, "", "x").is_err());
     let c = d
@@ -252,12 +254,15 @@ async fn operator_settle_refuses_open_market() {
 async fn settle_race_conflict_not_overwritten_and_resettle() {
     let h = H::new(1000.0, "ov1-race").await;
     let mut e = filled_and_closed(&h, "r1").await;
-    e.ledger().set_halt("kplive_balance_unchecked:1900").unwrap();
+    e.ledger()
+        .set_halt("kplive_balance_unchecked:1900")
+        .unwrap();
     h.ex.with(|s| s.market_get_delay = Duration::from_millis(600));
     let d = desk(&h);
     let (out, _) = tokio::join!(e.poll_settlements(), async {
         tokio::time::sleep(Duration::from_millis(150)).await;
-        d.settle_manual(MK, ManualSettle::Void, "op", "以为作废").unwrap();
+        d.settle_manual(MK, ManualSettle::Void, "op", "以为作废")
+            .unwrap();
     });
     assert!(out.unwrap().is_empty(), "执行器没有写结算");
     let s = e.ledger().settlement(MK).unwrap().unwrap();
@@ -284,7 +289,9 @@ async fn settle_race_conflict_not_overwritten_and_resettle() {
         1,
         "只有人工结算那一条 settled"
     );
-    let r = d.resettle(MK, ManualSettle::Yes, "op", "交易所结果是 yes").unwrap();
+    let r = d
+        .resettle(MK, ManualSettle::Yes, "op", "交易所结果是 yes")
+        .unwrap();
     assert!(r.changed);
     assert_eq!(r.old_result, "void");
     let fee: f64 = row(&e, "r1").fee.unwrap().parse().unwrap();

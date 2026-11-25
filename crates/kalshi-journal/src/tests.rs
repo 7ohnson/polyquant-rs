@@ -656,6 +656,31 @@ fn open_read_only_writes_nothing() {
     assert!(r.event(None, "x", &json!({}), None).is_err());
     drop(r);
     assert_eq!(snap(&p), before);
+    let side = |suf: &str| {
+        let mut q = p.as_os_str().to_owned();
+        q.push(suf);
+        std::path::PathBuf::from(q)
+    };
+    assert!(
+        !side("-wal").exists() && !side("-shm").exists(),
+        "前提:没人开着"
+    );
+    let bytes = std::fs::read(&p).unwrap();
+    let r = Ledger::open_read_only(&p).unwrap();
+    assert_eq!(r.rows().unwrap().len(), 1);
+    drop(r);
+    assert!(
+        !side("-wal").exists() && !side("-shm").exists(),
+        "只读打开建了旁路文件"
+    );
+    assert_eq!(std::fs::read(&p).unwrap(), bytes);
+    let w = Ledger::open(&p, "fp-1", "live").unwrap();
+    w.set_meta("k2", "v2", false).unwrap();
+    assert!(side("-wal").exists());
+    let r = Ledger::open_read_only(&p).unwrap();
+    assert_eq!(r.meta("k2").unwrap().as_deref(), Some("v2"));
+    drop(r);
+    drop(w);
     let q = p.with_file_name("empty.sqlite");
     Connection::open(&q)
         .unwrap()

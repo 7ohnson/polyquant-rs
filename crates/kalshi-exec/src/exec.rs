@@ -1266,7 +1266,13 @@ impl Executor {
                 }
                 Some(OrderStatus::Open) => {
                     let oid = r.order_id.clone().filter(|s| !s.is_empty());
-                    self.track_recovered(&r.intent, &r.market, oid.clone(), oid.is_some(), r.created);
+                    self.track_recovered(
+                        &r.intent,
+                        &r.market,
+                        oid.clone(),
+                        oid.is_some(),
+                        r.created,
+                    );
                     if let Some(oid) = oid {
                         match self.api.cancel(&oid, &r.market).await {
                             Ok(_) => self.event(
@@ -1911,7 +1917,15 @@ impl OperatorDesk {
         operator: &str,
         note: &str,
     ) -> Result<FillCorrection> {
-        operator_correct_fill_on(&self.ledger, intent, matched, avg_price, fee, operator, note)
+        operator_correct_fill_on(
+            &self.ledger,
+            intent,
+            matched,
+            avg_price,
+            fee,
+            operator,
+            note,
+        )
     }
 }
 
@@ -2072,9 +2086,7 @@ fn operator_resettle_on(
         return bad("账本没有停机闩锁:改结算只在停机状态下可用".into());
     };
     let Some(have) = ledger.settlement(market)? else {
-        return bad(format!(
-            "市场 {market} 还没有结算行(没结算过的用 settle)"
-        ));
+        return bad(format!("市场 {market} 还没有结算行(没结算过的用 settle)"));
     };
     let rows = ledger.rows_where("market=?", [market])?;
     if let Some(r) = rows.iter().find(|r| r.is_active()) {
