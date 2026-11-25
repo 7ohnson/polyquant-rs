@@ -21,6 +21,9 @@ pub use exec::{
     settle_unverified, settle_verified_at, void_refunds_by_market, SettleCheck,
     SETTLE_CHECK_EVENTS, SETTLE_CONFLICT_HALT,
 };
+pub use exec::{
+    settle_unverified_overdue, OFFLINE_UNVERIFIED, SETTLE_UNVERIFIED_HALT, SETTLE_VERIFY_MAX_S,
+};
 pub use exec::{void_refunds, FillCorrection, ManualSettle, Resettled, OPERATOR_FILL_EVENTS};
 pub use parse::{Ack, Balance, ExOrderStatus, OrderView};
 pub use req::{client_order_id, order_body, Action, InvalidReq, OrderReq, Side};

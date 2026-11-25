@@ -126,7 +126,7 @@ pub const SETTLE_CONFLICT_HALT: &str = "settle_conflict";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum SettleCheck {
-    Verify { result: String },
+    Verify { result: String, since: f64 },
     Conflict {
         ledger_result: String,
         exchange_result: String,
@@ -144,28 +144,37 @@ pub const SETTLE_CHECK_EVENTS: [&str; 5] = [
 
 pub fn settle_checks(ledger: &Ledger) -> Result<BTreeMap<String, SettleCheck>> {
     let q = format!(
-        "SELECT kind, data, at FROM events WHERE kind IN ({}) ORDER BY seq",
+        "SELECT seq, kind, data, at FROM events WHERE kind IN ({}) ORDER BY seq",
         SETTLE_CHECK_EVENTS
             .iter()
             .map(|k| format!("'{k}'"))
             .collect::<Vec<_>>()
             .join(",")
     );
-    let rows: Vec<(String, String, f64)> = {
+    let rows: Vec<(i64, String, String, f64)> = {
         let mut st = ledger.conn().prepare(&q).map_err(JournalError::from)?;
         let it = st
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
             .map_err(JournalError::from)?;
         it.collect::<std::result::Result<_, _>>()
             .map_err(JournalError::from)?
     };
     let mut out: BTreeMap<String, SettleCheck> = BTreeMap::new();
-    for (kind, data, at) in rows {
-        let Ok(d) = kalshi_journal::py_json_loads(&data) else {
-            continue;
+    for (seq, kind, data, at) in rows {
+        let d = match kalshi_journal::py_json_loads(&data) {
+            Ok(d @ Value::Object(_)) => d,
+            _ => Value::Null,
         };
         let s = |k: &str| d.get(k).and_then(Value::as_str).map(String::from);
         let Some(m) = s("market") else {
+            out.insert(
+                format!("#{seq}"),
+                SettleCheck::Conflict {
+                    ledger_result: format!("<{kind} 事件 #{seq} 读不懂>"),
+                    exchange_result: trunc(&data, 200),
+                    at,
+                },
+            );
             continue;
         };
         match kind.as_str() {
@@ -174,6 +183,7 @@ pub fn settle_checks(ledger: &Ledger) -> Result<BTreeMap<String, SettleCheck>> {
                     m,
                     SettleCheck::Verify {
                         result: s("result").unwrap_or_default(),
+                        since: at,
                     },
                 );
             }
@@ -183,6 +193,7 @@ pub fn settle_checks(ledger: &Ledger) -> Result<BTreeMap<String, SettleCheck>> {
                         m,
                         SettleCheck::Verify {
                             result: s("new_result").unwrap_or_default(),
+                            since: at,
                         },
                     );
                 }
@@ -223,7 +234,22 @@ pub fn settle_unverified(ledger: &Ledger) -> Result<BTreeMap<String, String>> {
     Ok(settle_checks(ledger)?
         .into_iter()
         .filter_map(|(m, c)| match c {
-            SettleCheck::Verify { result } => Some((m, result)),
+            SettleCheck::Verify { result, .. } => Some((m, result)),
+            _ => None,
+        })
+        .collect())
+}
+
+pub const SETTLE_VERIFY_MAX_S: f64 = 1800.0;
+pub const SETTLE_UNVERIFIED_HALT: &str = "settle_unverified";
+
+pub fn settle_unverified_overdue(ledger: &Ledger, now: f64) -> Result<BTreeMap<String, f64>> {
+    Ok(settle_checks(ledger)?
+        .into_iter()
+        .filter_map(|(m, c)| match c {
+            SettleCheck::Verify { since, .. } if now - since > SETTLE_VERIFY_MAX_S => {
+                Some((m, since))
+            }
             _ => None,
         })
         .collect())
@@ -261,6 +287,33 @@ pub fn rebuild_fill_mismatches(ledger: &Ledger) -> Result<BTreeMap<String, Value
             continue;
         };
         match ev.kind.as_str() {
+            "operator_resolve" => {
+                let Ok(d) = kalshi_journal::py_json_loads(&ev.data) else {
+                    continue;
+                };
+                let from = d.get("from_status").and_then(Value::as_str).unwrap_or("");
+                if d.get("offline").is_some_and(Value::is_object)
+                    && matches!(from, "SUBMITTING" | "OPEN")
+                {
+                    let m = match d.get("resolution").and_then(|r| r.get("matched")) {
+                        Some(x) => x.clone(),
+                        None => json!(0.0),
+                    };
+                    last_reg.insert(
+                        i,
+                        (
+                            ev.seq,
+                            json!({"code": OFFLINE_UNVERIFIED, "ledger": m, "ledger_fill": m,
+                                   "exchange": Value::Null, "exchange_fill": Value::Null,
+                                   "from_status": from}),
+                            ev.at,
+                        ),
+                    );
+                }
+            }
+            "offline_resolve_verified" => {
+                last_done.insert(i, ev.seq);
+            }
             "halt" | "fill_mismatch_pending" => {
                 let Ok(d) = kalshi_journal::py_json_loads(&ev.data) else {
                     continue;
@@ -285,20 +338,31 @@ pub fn rebuild_fill_mismatches(ledger: &Ledger) -> Result<BTreeMap<String, Value
             continue;
         }
         let g = |k: &str| d.get(k).cloned().unwrap_or(Value::Null);
-        out.insert(
-            i,
-            json!({"ledger": g("ledger"), "exchange": g("exchange"), "ledger_fill": g("ledger_fill"),
-                   "exchange_fill": g("exchange_fill"), "code": g("code"), "at": at, "rebuilt": true}),
-        );
+        let mut v = json!({"ledger": g("ledger"), "exchange": g("exchange"), "ledger_fill": g("ledger_fill"),
+                   "exchange_fill": g("exchange_fill"), "code": g("code"), "at": at, "rebuilt": true});
+        if d.get("from_status").is_some() {
+            v["from_status"] = g("from_status");
+        }
+        out.insert(i, v);
     }
     Ok(out)
 }
 
+pub const OFFLINE_UNVERIFIED: &str = "offline_resolve_unverified";
+
 pub fn fill_mismatch_meta_unreadable(ledger: &Ledger) -> Result<Option<String>> {
-    Ok(match ledger.meta(META_FILL_MISMATCH)? {
-        Some(s) if !matches!(serde_json::from_str::<Value>(&s), Ok(Value::Object(_))) => Some(s),
-        _ => None,
-    })
+    let Some(s) = ledger.meta(META_FILL_MISMATCH)? else {
+        return Ok(None);
+    };
+    let Ok(Value::Object(m)) = serde_json::from_str::<Value>(&s) else {
+        return Ok(Some(s));
+    };
+    for (k, v) in &m {
+        if !v.is_object() || ledger.rows_where("intent=?", [k])?.is_empty() {
+            return Ok(Some(s));
+        }
+    }
+    Ok(None)
 }
 
 pub fn fill_mismatches(ledger: &Ledger) -> Result<BTreeMap<String, Value>> {
@@ -422,6 +486,19 @@ struct Rec {
     tried: usize,
 }
 
+#[derive(Debug, Clone)]
+struct OfflineChk {
+    ticker: String,
+    cid: String,
+    order_id: Option<String>,
+    due: f64,
+    pager: Pager,
+    fills_pager: Pager,
+    noted: bool,
+}
+
+const OFFLINE_RECHECK_S: f64 = 15.0;
+
 enum Step {
     Done,
     Pending,
@@ -493,6 +570,7 @@ pub struct Executor {
     sent: HashSet<String>,
     counters: Counters,
     recovered: bool,
+    offline: BTreeMap<String, OfflineChk>,
 }
 
 impl Executor {
@@ -523,6 +601,7 @@ impl Executor {
             sent: HashSet::new(),
             counters: Counters::default(),
             recovered: false,
+            offline: BTreeMap::new(),
         })
     }
 
@@ -647,6 +726,17 @@ impl Executor {
                 )?;
             }
             return Ok(Some(SETTLE_CONFLICT_HALT));
+        }
+        let late = settle_unverified_overdue(&self.ledger, self.clock.wall())?;
+        if !late.is_empty() {
+            if self.ledger.latch_halt(SETTLE_UNVERIFIED_HALT)? {
+                self.event(
+                    None,
+                    "halt",
+                    json!({"code": SETTLE_UNVERIFIED_HALT, "markets": late, "limit_s": SETTLE_VERIFY_MAX_S}),
+                )?;
+            }
+            return Ok(Some(SETTLE_UNVERIFIED_HALT));
         }
         Ok(None)
     }
@@ -1050,6 +1140,7 @@ impl Executor {
                 }
             }
         }
+        self.offline_checks().await?;
         let now = self.clock.mono();
         let halt_s = self.cfg.unknown_halt_s;
         let late = |open: bool| {
@@ -1068,6 +1159,203 @@ impl Executor {
         }
         self.latch_if_fill_pending()?;
         Ok(rep)
+    }
+
+    async fn offline_checks(&mut self) -> Result<()> {
+        if fill_mismatch_meta_unreadable(&self.ledger)?.is_some() {
+            return Ok(());
+        }
+        let want: Vec<String> = fill_mismatches(&self.ledger)?
+            .into_iter()
+            .filter(|(_, v)| v.get("code").and_then(Value::as_str) == Some(OFFLINE_UNVERIFIED))
+            .map(|(k, _)| k)
+            .collect();
+        self.offline.retain(|k, _| want.contains(k));
+        let now = self.clock.mono();
+        for i in &want {
+            if self.offline.contains_key(i) {
+                continue;
+            }
+            let Some(r) = self.row(i)? else {
+                continue;
+            };
+            let oid = r.order_id.clone().filter(|s| !s.is_empty() && id_ok(s));
+            self.event(
+                Some(i),
+                "offline_resolve_check",
+                json!({"client_id": client_order_id(i), "order_id": oid, "status": r.status}),
+            )?;
+            self.offline.insert(
+                i.clone(),
+                OfflineChk {
+                    ticker: r.market.clone(),
+                    cid: client_order_id(i),
+                    order_id: oid,
+                    due: now,
+                    pager: Pager::default(),
+                    fills_pager: Pager::default(),
+                    noted: false,
+                },
+            );
+        }
+        let ids: Vec<String> = self
+            .offline
+            .iter()
+            .filter(|(_, c)| c.due <= now)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for i in ids {
+            if let Step::Deferred = self.offline_check(&i).await? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn offline_retry(&mut self, intent: &str, kind: &str, data: Value) -> Result<Step> {
+        let now = self.clock.mono();
+        let first = match self.offline.get_mut(intent) {
+            Some(c) => {
+                c.due = now + OFFLINE_RECHECK_S;
+                !std::mem::replace(&mut c.noted, true)
+            }
+            None => false,
+        };
+        if first {
+            self.event(Some(intent), kind, data)?;
+        }
+        Ok(Step::Pending)
+    }
+
+    fn offline_done(&mut self, intent: &str, detail: Value) -> Result<()> {
+        let tx = self.ledger.begin_immediate_nested()?;
+        if fill_mismatch_meta_unreadable(&self.ledger)?.is_none() {
+            let mut pend = fill_mismatches(&self.ledger)?;
+            let still = pend
+                .get(intent)
+                .and_then(|v| v.get("code"))
+                .and_then(Value::as_str)
+                == Some(OFFLINE_UNVERIFIED);
+            if still {
+                let entry = pend.remove(intent);
+                match dump_mismatches(&pend) {
+                    Some(v) => self.ledger.set_meta(META_FILL_MISMATCH, &v, false)?,
+                    None => self.ledger.del_meta(META_FILL_MISMATCH)?,
+                }
+                self.event(
+                    Some(intent),
+                    "offline_resolve_verified",
+                    json!({"client_id": client_order_id(intent), "registry": entry, "exchange": detail}),
+                )?;
+            }
+        }
+        if let Some(tx) = tx {
+            tx.commit().map_err(JournalError::from)?;
+        }
+        self.offline.remove(intent);
+        Ok(())
+    }
+
+    async fn offline_check(&mut self, intent: &str) -> Result<Step> {
+        let Some(c) = self.offline.get(intent).cloned() else {
+            return Ok(Step::Done);
+        };
+        let Some(row) = self.row(intent)? else {
+            self.offline.remove(intent);
+            return Ok(Step::Done);
+        };
+        let pace = self.bg_pace();
+        let found: std::result::Result<Option<Value>, CallError> = match c.order_id.as_deref() {
+            Some(oid) => match self.api.get_order_w(oid, pace).await {
+                Ok(v) => match v.get("order") {
+                    Some(o) if o.is_object() => Ok(Some(o.clone())),
+                    _ => Err(CallError::BadJson("查单响应不是 {\"order\": {…}}".into())),
+                },
+                Err(e) => Err(e),
+            },
+            None => {
+                let mut pg = c.pager.clone();
+                let r = self.find_by_client_id(&c.ticker, &c.cid, &mut pg).await;
+                if let Some(x) = self.offline.get_mut(intent) {
+                    x.pager = pg;
+                }
+                r
+            }
+        };
+        let o = match found {
+            Err(CallError::Deferred(_)) | Err(CallError::RateLimited(_)) => {
+                return Ok(Step::Deferred)
+            }
+            Err(e) => {
+                return self.offline_retry(
+                    intent,
+                    "offline_resolve_check_failed",
+                    json!({"error": trunc(&e.to_string(), 200), "client_id": c.cid}),
+                )
+            }
+            Ok(Some(o)) => o,
+            Ok(None) => {
+                let mut pg = c.fills_pager.clone();
+                let r = self.fills_clear(&c.ticker, &mut pg).await;
+                if let Some(x) = self.offline.get_mut(intent) {
+                    x.fills_pager = pg;
+                }
+                return match r {
+                    Err(CallError::Deferred(_)) | Err(CallError::RateLimited(_)) => {
+                        Ok(Step::Deferred)
+                    }
+                    Err(e) => self.offline_retry(
+                        intent,
+                        "offline_resolve_check_failed",
+                        json!({"error": trunc(&e.to_string(), 200), "client_id": c.cid}),
+                    ),
+                    Ok(Some(foreign)) => self.offline_retry(
+                        intent,
+                        "offline_resolve_unconfirmed",
+                        json!({"client_id": c.cid, "foreign_fill_order_id": foreign,
+                               "note": "列单里没有这张单,但该市场有账本以外单号的成交:登记留着,继续查;操作员在交易所核过后 correct-fill / confirm-fill"}),
+                    ),
+                    Ok(None) => {
+                        self.offline_done(
+                            intent,
+                            json!({"found": false, "fills_checked": true}),
+                        )?;
+                        Ok(Step::Done)
+                    }
+                };
+            }
+        };
+        let view =
+            match order_view(&o, row_shares(&row)) {
+                Ok(v) => v,
+                Err(e) => return self.offline_retry(
+                    intent,
+                    "offline_resolve_check_failed",
+                    json!({"error": trunc(&format!("BadResponse: {e}"), 200), "client_id": c.cid}),
+                ),
+            };
+        if view.status == ExOrderStatus::Resting {
+            let oid = view.order_id.clone().or(c.order_id.clone());
+            if let Some(x) = self.offline.get_mut(intent) {
+                x.order_id = oid.clone();
+                x.due = self.clock.mono() + OFFLINE_RECHECK_S;
+            }
+            if let Some(id) = oid {
+                self.cancel_open(intent, &c.ticker, &id).await?;
+            }
+            return Ok(Step::Pending);
+        }
+        match self.apply_reconcile(intent, &o)? {
+            Err(m) => self.offline_retry(
+                intent,
+                "offline_resolve_check_failed",
+                json!({"error": trunc(&m, 200), "client_id": c.cid}),
+            ),
+            Ok(()) => {
+                self.offline_done(intent, json!({"found": true, "order": o}))?;
+                Ok(Step::Done)
+            }
+        }
     }
 
     fn drop_inactive_tracking(&mut self) -> Result<usize> {
@@ -1178,11 +1466,13 @@ impl Executor {
             let exch = o.get("fill_count_fp").cloned().unwrap_or(Value::Null);
             let entry = json!({"ledger": row.matched, "exchange": exch, "ledger_fill": m, "exchange_fill": view.fill,
                                "code": code, "at": self.ledger.now()});
-            let tx = self.ledger.begin_immediate()?;
-            let mut pend = fill_mismatches(&self.ledger)?;
-            pend.insert(intent.to_string(), entry);
-            if let Some(v) = dump_mismatches(&pend) {
-                self.ledger.set_meta(META_FILL_MISMATCH, &v, false)?;
+            let tx = self.ledger.begin_immediate_nested()?;
+            if fill_mismatch_meta_unreadable(&self.ledger)?.is_none() {
+                let mut pend = fill_mismatches(&self.ledger)?;
+                pend.insert(intent.to_string(), entry);
+                if let Some(v) = dump_mismatches(&pend) {
+                    self.ledger.set_meta(META_FILL_MISMATCH, &v, false)?;
+                }
             }
             let prev = self.ledger.halt()?.filter(|h| !h.is_empty());
             if self.ledger.latch_halt(code)? {
@@ -1200,7 +1490,9 @@ impl Executor {
                            "exchange_fill": view.fill, "ledger_fill": m, "halt": prev}),
                 )?;
             }
-            tx.commit().map_err(JournalError::from)?;
+            if let Some(tx) = tx {
+                tx.commit().map_err(JournalError::from)?;
+            }
         }
         let g = |k: &str| o.get(k).cloned().unwrap_or(Value::Null);
         self.event(
@@ -1682,6 +1974,7 @@ impl Executor {
             if let SettleCheck::Verify { .. } = c {
                 verify.insert(m.clone());
                 self.settled_local.remove(m);
+                self.settled_zero.remove(m);
                 if !self.markets.contains_key(m) {
                     if let Some(c) = self.ledger.settlement(m)?.and_then(|s| s.close_ts) {
                         self.track_market(m, c);
@@ -1769,14 +2062,63 @@ impl Executor {
                 }
             };
             let result = r.get("result").and_then(Value::as_str).unwrap_or("");
+            let ev = r.get("expiration_value").cloned().unwrap_or(Value::Null);
             if result == "yes" || result == "no" {
-                let ev = r.get("expiration_value").cloned().unwrap_or(Value::Null);
                 if let Some(s) = self.settle_market(&m, close_ts, result, &ev)? {
                     out.push(s);
                 }
+            } else if !result.trim().is_empty() && verify.contains(&m) {
+                let ex = result.trim().to_ascii_lowercase();
+                let tx = self.ledger.begin_immediate()?;
+                if let Some(have) = self.ledger.settlement(&m)? {
+                    self.check_existing_settlement(&m, &ex, &ev, &have)?;
+                }
+                tx.commit().map_err(JournalError::from)?;
+                self.settled_local.insert(m.clone());
             }
         }
         Ok(out)
+    }
+
+    fn check_existing_settlement(
+        &self,
+        market: &str,
+        result: &str,
+        ev: &Value,
+        have: &kalshi_journal::SettlementRow,
+    ) -> Result<()> {
+        let theirs = have.result.clone().unwrap_or_default();
+        let unverified = matches!(
+            settle_checks(&self.ledger)?.get(market),
+            Some(SettleCheck::Verify { .. })
+        );
+        if theirs == result && unverified {
+            self.event(
+                None,
+                "settle_verified",
+                json!({"market": market, "result": result, "ledger_source": have.source,
+                       "via": "exchange", "expiration_value": ev}),
+            )?;
+        }
+        if theirs != result {
+            let prev = self.ledger.halt()?.filter(|h| !h.is_empty());
+            if prev.as_deref() != Some("settle_conflict") {
+                self.ledger.set_halt("settle_conflict")?;
+                self.event(
+                    None,
+                    "halt",
+                    json!({"code": "settle_conflict", "market": market, "previous_halt": prev}),
+                )?;
+            }
+            self.event(
+                None,
+                "settle_conflict",
+                json!({"market": market, "ledger_result": theirs, "ledger_source": have.source,
+                       "exchange_result": result, "expiration_value": ev,
+                       "found_by": if unverified { "verify" } else { "race" }}),
+            )?;
+        }
+        Ok(())
     }
 
     fn settle_market(
@@ -1837,7 +2179,15 @@ impl Executor {
             }
         }
         pnl += 0.0f64.max(py_round_n(held, 6));
+        let tx = self.ledger.begin_immediate()?;
+        if let Some(have) = self.ledger.settlement(market)? {
+            self.check_existing_settlement(market, result, ev, &have)?;
+            tx.commit().map_err(JournalError::from)?;
+            self.settled_local.insert(market.to_string());
+            return Ok(None);
+        }
         if legs == 0 {
+            drop(tx);
             self.settled_zero
                 .insert(market.to_string(), self.clock.mono());
             return Ok(Some(Settled {
@@ -1845,43 +2195,6 @@ impl Executor {
                 result: result.to_string(),
                 pnl: None,
             }));
-        }
-        let tx = self.ledger.begin_immediate()?;
-        if let Some(have) = self.ledger.settlement(market)? {
-            let theirs = have.result.clone().unwrap_or_default();
-            let unverified = matches!(
-                settle_checks(&self.ledger)?.get(market),
-                Some(SettleCheck::Verify { .. })
-            );
-            if theirs == result && unverified {
-                self.event(
-                    None,
-                    "settle_verified",
-                    json!({"market": market, "result": result, "ledger_source": have.source,
-                           "via": "exchange", "expiration_value": ev}),
-                )?;
-            }
-            if theirs != result {
-                let prev = self.ledger.halt()?.filter(|h| !h.is_empty());
-                if prev.as_deref() != Some("settle_conflict") {
-                    self.ledger.set_halt("settle_conflict")?;
-                    self.event(
-                        None,
-                        "halt",
-                        json!({"code": "settle_conflict", "market": market, "previous_halt": prev}),
-                    )?;
-                }
-                self.event(
-                    None,
-                    "settle_conflict",
-                    json!({"market": market, "ledger_result": theirs, "ledger_source": have.source,
-                           "exchange_result": result, "expiration_value": ev,
-                           "found_by": if unverified { "verify" } else { "race" }}),
-                )?;
-            }
-            tx.commit().map_err(JournalError::from)?;
-            self.settled_local.insert(market.to_string());
-            return Ok(None);
         }
         self.ledger
             .settle(market, close_ts, result, ev, pnl, "rest")?;
@@ -2184,6 +2497,36 @@ pub const FEE_SLACK: f64 = 0.01;
 
 pub const OPERATOR_QTY_TOL: f64 = 1e-6;
 
+fn operator_gate(
+    ledger: &Ledger,
+    offline: Option<&str>,
+    what: &str,
+) -> Result<(Option<String>, Value)> {
+    let halt = ledger.halt()?.filter(|h| !h.is_empty());
+    if halt.is_none() && offline.is_none() {
+        return Err(ExecError::Operator(format!(
+            "账本没有停机闩锁、kplive 又在跑:{what}只在停机状态下、或 kplive 没在跑(kplive-op 拿得到账本锁)时可用"
+        )));
+    }
+    Ok((
+        halt,
+        offline.map_or(
+            Value::Null,
+            |p| json!({"kplive_running": false, "ledger_lock": p}),
+        ),
+    ))
+}
+
+fn refuse_if_registry_broken(ledger: &Ledger) -> Result<()> {
+    if let Some(raw) = fill_mismatch_meta_unreadable(ledger)? {
+        return Err(ExecError::Operator(format!(
+            "成交不一致登记坏了(原文 {}):先用 rebuild-fill-mismatch 从事件重建,再逐单了结",
+            trunc(&raw, 200)
+        )));
+    }
+    Ok(())
+}
+
 fn operator_can_resolve(ledger: &Ledger, row: &OrderRow, offline: bool) -> Result<bool> {
     Ok(match row.status_enum() {
         Some(OrderStatus::Unknown) => true,
@@ -2291,18 +2634,37 @@ fn operator_resolve_on(
         }
     };
     let mut audit = json!({"operator": operator, "note": note, "client_id": cid, "from_status": row.status,
-                       "resolution": detail});
+                       "resolution": detail.clone()});
     if let Some(lock) = offline {
         audit["offline"] = json!({"kplive_running": false, "ledger_lock": lock,
             "note": "kplive 没在跑(kplive-op 拿到了账本锁);kplive-op 不核配置指纹,kplive 因指纹不符起不来时同样可用"});
     }
-    let done = ledger.update_order_guarded(
+    let verify_later =
+        offline.is_some() && matches!(expect, OrderStatus::Submitting | OrderStatus::Open);
+    if verify_later {
+        refuse_if_registry_broken(ledger)?;
+        audit["verify_with_exchange"] = json!(true);
+    }
+    let entry = json!({"code": OFFLINE_UNVERIFIED, "from_status": row.status, "ledger": max_matched,
+                       "ledger_fill": max_matched, "exchange": Value::Null, "exchange_fill": Value::Null,
+                       "resolution": detail, "at": ledger.now()});
+    let add_entry = |old: Option<String>| {
+        let mut p = parse_mismatches(old);
+        p.insert(intent.to_string(), entry.clone());
+        dump_mismatches(&p)
+    };
+    let done = ledger.update_order_guarded_meta(
         intent,
         &[expect],
         Some(max_matched),
         status,
         &fields,
         Some(("operator_resolve", &audit)),
+        if verify_later {
+            Some((META_FILL_MISMATCH, &add_entry))
+        } else {
+            None
+        },
     )?;
     if !done {
         return bad(format!(
@@ -2331,6 +2693,10 @@ impl OperatorDesk {
 
     pub fn set_owner_absent(&mut self, lock_file: &str) {
         self.offline = Some(lock_file.to_string());
+    }
+
+    pub fn owner_absent(&self) -> Option<&str> {
+        self.offline.as_deref()
     }
 
     pub fn ledger(&self) -> &Ledger {
@@ -2409,7 +2775,14 @@ impl OperatorDesk {
         operator: &str,
         note: &str,
     ) -> Result<f64> {
-        operator_settle_on(&self.ledger, market, result, operator, note)
+        operator_settle_on(
+            &self.ledger,
+            market,
+            result,
+            operator,
+            note,
+            self.offline.as_deref(),
+        )
     }
 
     pub fn resettle(
@@ -2419,7 +2792,15 @@ impl OperatorDesk {
         operator: &str,
         note: &str,
     ) -> Result<Resettled> {
-        operator_resettle_on(&self.ledger, market, result, operator, note, "resettle")
+        operator_resettle_on(
+            &self.ledger,
+            market,
+            result,
+            operator,
+            note,
+            "resettle",
+            self.offline.as_deref(),
+        )
     }
 
     pub fn confirm_fill(&self, intent: &str, operator: &str, note: &str) -> Result<Value> {
@@ -2429,9 +2810,8 @@ impl OperatorDesk {
         }
         let l = &self.ledger;
         let tx = l.begin_immediate()?;
-        let Some(halt) = l.halt()?.filter(|h| !h.is_empty()) else {
-            return bad("账本没有停机闩锁:确认成交数只在停机状态下可用".into());
-        };
+        let (halt, offline) = operator_gate(l, self.offline.as_deref(), "确认成交数")?;
+        refuse_if_registry_broken(l)?;
         let Some(row) = l.rows_where("intent=?", [intent])?.into_iter().next() else {
             return bad(format!("账本里没有意图号 {intent}"));
         };
@@ -2457,7 +2837,8 @@ impl OperatorDesk {
         l.event(
             Some(intent),
             "operator_confirm_fill",
-            &json!({"operator": operator, "note": note, "halt": halt, "client_id": client_order_id(intent),
+            &json!({"operator": operator, "note": note, "halt": halt, "offline": offline,
+                    "client_id": client_order_id(intent),
                     "ledger": {"matched": row.matched, "avg_price": row.avg_price, "fee": row.fee, "status": row.status},
                     "exchange_reading": entry}),
             None,
@@ -2483,6 +2864,7 @@ impl OperatorDesk {
             fee,
             operator,
             note,
+            self.offline.as_deref(),
         )
     }
 
@@ -2493,9 +2875,7 @@ impl OperatorDesk {
         }
         let l = &self.ledger;
         let tx = l.begin_immediate()?;
-        let Some(halt) = l.halt()?.filter(|h| !h.is_empty()) else {
-            return bad("账本没有停机闩锁:确认结算只在停机状态下可用".into());
-        };
+        let halt = l.halt()?.filter(|h| !h.is_empty());
         let Some(state) = settle_checks(l)?.remove(market) else {
             return bad(format!(
                 "市场 {market} 没有待核或冲突的人工结算(kplive-op list 看有哪些)"
@@ -2508,11 +2888,15 @@ impl OperatorDesk {
                 exchange_result, ..
             } => ("conflict", json!(exchange_result)),
         };
+        let offline = self.offline.as_deref().map_or(
+            Value::Null,
+            |p| json!({"kplive_running": false, "ledger_lock": p}),
+        );
         l.event(
             None,
             "operator_confirm_settle",
-            &json!({"market": market, "operator": operator, "note": note, "halt": halt, "state": st,
-                    "ledger_result": ledger_result, "exchange_result": ex}),
+            &json!({"market": market, "operator": operator, "note": note, "halt": halt, "offline": offline,
+                    "state": st, "ledger_result": ledger_result, "exchange_result": ex}),
             None,
         )?;
         tx.commit().map_err(JournalError::from)?;
@@ -2530,9 +2914,7 @@ impl OperatorDesk {
         }
         let l = &self.ledger;
         let tx = l.begin_immediate()?;
-        let Some(halt) = l.halt()?.filter(|h| !h.is_empty()) else {
-            return bad("账本没有停机闩锁:重建成交不一致登记只在停机状态下可用".into());
-        };
+        let (halt, offline) = operator_gate(l, self.offline.as_deref(), "重建成交不一致登记")?;
         let Some(raw) = fill_mismatch_meta_unreadable(l)? else {
             return bad(
                 "成交不一致登记读得懂,不用重建(逐单用 correct-fill / confirm-fill 了结)".into(),
@@ -2542,7 +2924,7 @@ impl OperatorDesk {
         l.event(
             None,
             "operator_rebuild_fill_mismatch",
-            &json!({"operator": operator, "note": note, "halt": halt, "raw": raw,
+            &json!({"operator": operator, "note": note, "halt": halt, "offline": offline, "raw": raw,
                     "rebuilt": Value::Object(rebuilt.clone().into_iter().collect())}),
             None,
         )?;
@@ -2622,15 +3004,14 @@ fn operator_settle_on(
     result: ManualSettle,
     operator: &str,
     note: &str,
+    offline: Option<&str>,
 ) -> Result<f64> {
     let bad = |m: String| Err(ExecError::Operator(m));
     if operator.trim().is_empty() || note.trim().is_empty() {
         return bad("操作者与原因都必须给".into());
     }
     let tx = ledger.begin_immediate_nested()?;
-    let Some(halt) = ledger.halt()?.filter(|h| !h.is_empty()) else {
-        return bad("账本没有停机闩锁:人工结算只在停机状态下可用".into());
-    };
+    let (halt, offline) = operator_gate(ledger, offline, "人工结算")?;
     if ledger.settlement(market)?.is_some() {
         return bad(format!(
             "市场 {market} 已经结算过(要改结果用 resettle,带审计)"
@@ -2666,7 +3047,8 @@ fn operator_settle_on(
     ledger.event(
         None,
         "operator_settle",
-        &json!({"operator": operator, "note": note, "market": market, "result": r, "pnl": pnl, "legs": legs, "halt": halt}),
+        &json!({"operator": operator, "note": note, "market": market, "result": r, "pnl": pnl, "legs": legs, "halt": halt,
+                "offline": offline}),
         None,
     )?;
     ledger.event(
@@ -2697,15 +3079,14 @@ fn operator_resettle_on(
     operator: &str,
     note: &str,
     via: &str,
+    offline: Option<&str>,
 ) -> Result<Resettled> {
     let bad = |m: String| Err(ExecError::Operator(m));
     if operator.trim().is_empty() || note.trim().is_empty() {
         return bad("操作者与原因都必须给".into());
     }
     let tx = ledger.begin_immediate_nested()?;
-    let Some(halt) = ledger.halt()?.filter(|h| !h.is_empty()) else {
-        return bad("账本没有停机闩锁:改结算只在停机状态下可用".into());
-    };
+    let (halt, offline) = operator_gate(ledger, offline, "改结算")?;
     let Some(have) = ledger.settlement(market)? else {
         return bad(format!("市场 {market} 还没有结算行(没结算过的用 settle)"));
     };
@@ -2761,7 +3142,8 @@ fn operator_resettle_on(
     ledger.event(
         None,
         "operator_resettle",
-        &json!({"operator": operator, "note": note, "market": market, "via": via, "halt": halt, "legs": legs,
+        &json!({"operator": operator, "note": note, "market": market, "via": via, "halt": halt, "offline": offline,
+                "legs": legs,
                 "old_result": old_result, "old_pnl": old_pnl, "old_source": have.source,
                 "new_result": r, "new_pnl": pnl}),
         None,
@@ -2802,15 +3184,15 @@ fn operator_correct_fill_on(
     fee: f64,
     operator: &str,
     note: &str,
+    offline: Option<&str>,
 ) -> Result<FillCorrection> {
     let bad = |m: String| Err(ExecError::Operator(m));
     if operator.trim().is_empty() || note.trim().is_empty() {
         return bad("操作者与说明都必须给".into());
     }
     let tx = ledger.begin_immediate_nested()?;
-    let Some(halt) = ledger.halt()?.filter(|h| !h.is_empty()) else {
-        return bad("账本没有停机闩锁:改成交数只在停机状态下可用".into());
-    };
+    let (halt, offline_audit) = operator_gate(ledger, offline, "改成交数")?;
+    refuse_if_registry_broken(ledger)?;
     let Some(row) = ledger.rows_where("intent=?", [intent])?.into_iter().next() else {
         return bad(format!("账本里没有意图号 {intent}"));
     };
@@ -2863,7 +3245,8 @@ fn operator_correct_fill_on(
     };
     let charge = py_round_n(m * price.unwrap_or(0.0) + f, 6);
     let pending = fill_mismatches(ledger)?.remove(intent);
-    let audit = json!({"operator": operator, "note": note, "halt": halt, "client_id": client_order_id(intent),
+    let audit = json!({"operator": operator, "note": note, "halt": halt, "offline": offline_audit,
+                       "client_id": client_order_id(intent),
                        "from_status": row.status, "old": {"matched": row.matched, "avg_price": row.avg_price, "fee": row.fee},
                        "new": {"matched": m, "avg_price": price, "fee": f}, "cleared_mismatch": pending});
     let drop_entry = |old: Option<String>| {
@@ -2904,10 +3287,18 @@ fn operator_correct_fill_on(
                     ))
                 })?;
             Some(
-                operator_resettle_on(ledger, &row.market, res, operator, note, "correct_fill")
-                    .map_err(|e| {
-                        ExecError::Operator(format!("没有写入:重算结算失败({e});成交数没改"))
-                    })?,
+                operator_resettle_on(
+                    ledger,
+                    &row.market,
+                    res,
+                    operator,
+                    note,
+                    "correct_fill",
+                    offline,
+                )
+                .map_err(|e| {
+                    ExecError::Operator(format!("没有写入:重算结算失败({e});成交数没改"))
+                })?,
             )
         }
         None => None,
