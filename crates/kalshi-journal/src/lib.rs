@@ -519,8 +519,15 @@ impl Ledger {
         &self.db
     }
 
-    fn now(&self) -> f64 {
+    pub fn now(&self) -> f64 {
         (self.clock)()
+    }
+
+    pub fn begin_immediate(&self) -> Result<rusqlite::Transaction<'_>> {
+        Ok(rusqlite::Transaction::new_unchecked(
+            &self.db,
+            rusqlite::TransactionBehavior::Immediate,
+        )?)
     }
 
     // ---------------- meta

@@ -628,8 +628,13 @@ async fn ack_and_lookup_disagree_on_count() {
             "ack",
             "CANCELLED",
             "reconcile_mismatch",
+            "halt",
             "reconcile"
         ]
+    );
+    assert_eq!(
+        e.ledger().halt().unwrap().as_deref(),
+        Some("reconcile_fill_above_ledger")
     );
 }
 

@@ -204,6 +204,7 @@ pub struct CashFlow {
     pub payouts: f64,
     pub total: f64,
     pub estimated: Vec<String>,
+    pub operator: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -379,6 +380,36 @@ impl Executor {
 
     fn track(&mut self, intent: &str, ticker: &str, order_id: Option<String>, open: bool) {
         let since = self.clock.mono();
+        self.track_since(intent, ticker, order_id, open, since);
+    }
+
+    fn track_recovered(
+        &mut self,
+        intent: &str,
+        ticker: &str,
+        order_id: Option<String>,
+        open: bool,
+        created: f64,
+    ) {
+        let now_wall = self.clock.wall();
+        let now_mono = self.clock.mono();
+        let waited = now_wall - created;
+        let since = if created.is_finite() && waited >= -1.0 {
+            now_mono - waited.max(0.0)
+        } else {
+            now_mono - self.cfg.unknown_halt_s - 1.0
+        };
+        self.track_since(intent, ticker, order_id, open, since);
+    }
+
+    fn track_since(
+        &mut self,
+        intent: &str,
+        ticker: &str,
+        order_id: Option<String>,
+        open: bool,
+        since: f64,
+    ) {
         self.unknowns.insert(
             intent.to_string(),
             Unknown {
@@ -825,6 +856,19 @@ impl Executor {
                 "reconcile_mismatch",
                 json!({"ledger": row.matched, "exchange": o.get("fill_count_fp").cloned().unwrap_or(Value::Null)}),
             )?;
+            let code = if view.fill > m {
+                "reconcile_fill_above_ledger"
+            } else {
+                "reconcile_fill_below_ledger"
+            };
+            if self.ledger.latch_halt(code)? {
+                self.event(
+                    Some(intent),
+                    "halt",
+                    json!({"code": code, "ledger": row.matched, "exchange": o.get("fill_count_fp").cloned().unwrap_or(Value::Null),
+                           "exchange_fill": view.fill, "ledger_fill": m}),
+                )?;
+            }
         }
         let g = |k: &str| o.get(k).cloned().unwrap_or(Value::Null);
         self.event(
@@ -1202,7 +1246,7 @@ impl Executor {
                         json!({"status": r.status, "client_id": cid}),
                     )?;
                     self.apply_result(&r.intent, OrderStatus::Unknown, None, 0.0, None, 0.0)?;
-                    self.track_unknown(&r.intent, &r.market, None);
+                    self.track_recovered(&r.intent, &r.market, None, false, r.created);
                     rep.unknown += 1;
                 }
                 Some(OrderStatus::Unknown) => {
@@ -1211,12 +1255,18 @@ impl Executor {
                         "recover_unknown",
                         json!({"status": r.status, "client_id": cid}),
                     )?;
-                    self.track_unknown(&r.intent, &r.market, r.order_id.clone());
+                    self.track_recovered(
+                        &r.intent,
+                        &r.market,
+                        r.order_id.clone(),
+                        false,
+                        r.created,
+                    );
                     rep.unknown += 1;
                 }
                 Some(OrderStatus::Open) => {
                     let oid = r.order_id.clone().filter(|s| !s.is_empty());
-                    self.track(&r.intent, &r.market, oid.clone(), oid.is_some());
+                    self.track_recovered(&r.intent, &r.market, oid.clone(), oid.is_some(), r.created);
                     if let Some(oid) = oid {
                         match self.api.cancel(&oid, &r.market).await {
                             Ok(_) => self.event(
@@ -1357,6 +1407,29 @@ impl Executor {
                 pnl: None,
             }));
         }
+        let tx = self.ledger.begin_immediate()?;
+        if let Some(have) = self.ledger.settlement(market)? {
+            let theirs = have.result.clone().unwrap_or_default();
+            if theirs != result {
+                let prev = self.ledger.halt()?.filter(|h| !h.is_empty());
+                if prev.as_deref() != Some("settle_conflict") {
+                    self.ledger.set_halt("settle_conflict")?;
+                    self.event(
+                        None,
+                        "halt",
+                        json!({"code": "settle_conflict", "market": market, "previous_halt": prev}),
+                    )?;
+                }
+                self.event(
+                    None,
+                    "settle_conflict",
+                    json!({"market": market, "ledger_result": theirs, "ledger_source": have.source,
+                           "exchange_result": result, "expiration_value": ev}),
+                )?;
+            }
+            tx.commit().map_err(JournalError::from)?;
+            return Ok(None);
+        }
         self.ledger
             .settle(market, close_ts, result, ev, pnl, "rest")?;
         let mut data = Map::new();
@@ -1371,6 +1444,7 @@ impl Executor {
             }
         }
         self.event(None, "settled", Value::Object(data))?;
+        tx.commit().map_err(JournalError::from)?;
         Ok(Some(Settled {
             market: market.to_string(),
             result: result.to_string(),
@@ -1414,21 +1488,6 @@ impl Executor {
 }
 
 pub fn exchange_cash_flow(ledger: &Ledger) -> Result<CashFlow> {
-    let mut last_rec: HashMap<String, Value> = HashMap::new();
-    for ev in ledger.events()? {
-        if ev.kind == "reconcile" {
-            if let (Some(i), Ok(d)) = (ev.intent, kalshi_journal::py_json_loads(&ev.data)) {
-                let f_new = num_strict(&d, "fill").unwrap_or(f64::NEG_INFINITY);
-                let keep_old = last_rec.get(&i).is_some_and(|old| {
-                    num_strict(old, "fill").unwrap_or(f64::NEG_INFINITY) > f_new
-                });
-                if !keep_old {
-                    last_rec.insert(i, d);
-                }
-            }
-        }
-    }
-    let num = |d: &Value, k: &str| num_strict(d, k).ok();
     let mut cf = CashFlow::default();
     let results: HashMap<String, String> = ledger
         .settled()?
@@ -1436,41 +1495,15 @@ pub fn exchange_cash_flow(ledger: &Ledger) -> Result<CashFlow> {
         .filter_map(|s| s.result.map(|r| (s.market, r)))
         .collect();
     let mut held: HashMap<(String, String), f64> = HashMap::new();
-    for r in ledger.rows()? {
-        let buy = r.action.as_deref() != Some("sell");
-        let rec = last_rec.get(&r.intent);
-        let ex = rec.and_then(|d| Some((num(d, "fill")?, num(d, "cost")?, num(d, "fees")?)));
-        let fill = match ex {
-            Some((fill, cost, fees)) => {
-                cf.trades += if buy {
-                    -(cost + fees)
-                } else {
-                    fill - cost - fees
-                };
-                fill
-            }
-            None => {
-                let m = r.matched_f64()?;
-                if m <= 0.0 {
-                    continue;
-                }
-                let p = r
-                    .avg_price
-                    .as_deref()
-                    .and_then(|s| s.trim().parse::<f64>().ok())
-                    .unwrap_or(0.0);
-                let f = r
-                    .fee
-                    .as_deref()
-                    .and_then(|s| s.trim().parse::<f64>().ok())
-                    .unwrap_or(0.0);
-                cf.trades += if buy { -(m * p + f) } else { m * p - f };
-                cf.estimated.push(r.intent.clone());
-                m
-            }
-        };
-        if let Some(o) = r.outcome.clone() {
-            *held.entry((r.market.clone(), o)).or_insert(0.0) += if buy { fill } else { -fill };
+    for t in trade_cash(ledger)? {
+        cf.trades += t.trade;
+        match t.source {
+            TradeSource::Exchange => {}
+            TradeSource::Estimated => cf.estimated.push(t.intent.clone()),
+            TradeSource::Operator => cf.operator.push(t.intent.clone()),
+        }
+        if let Some(o) = t.outcome {
+            *held.entry((t.market, o)).or_insert(0.0) += if t.buy { t.fill } else { -t.fill };
         }
     }
     for ((market, outcome), n) in held {
@@ -1486,6 +1519,113 @@ pub fn exchange_cash_flow(ledger: &Ledger) -> Result<CashFlow> {
     cf.total = cf.trades + cf.payouts;
     Ok(cf)
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TradeSource {
+    Exchange,
+    Estimated,
+    Operator,
+}
+
+struct TradeCash {
+    intent: String,
+    market: String,
+    outcome: Option<String>,
+    buy: bool,
+    fill: f64,
+    trade: f64,
+    source: TradeSource,
+}
+
+fn trade_cash(ledger: &Ledger) -> Result<Vec<TradeCash>> {
+    let mut last_rec: HashMap<String, Value> = HashMap::new();
+    let mut rec_seq: HashMap<String, i64> = HashMap::new();
+    let mut op_seq: HashMap<String, i64> = HashMap::new();
+    for ev in ledger.events()? {
+        let Some(i) = ev.intent.clone() else {
+            continue;
+        };
+        if ev.kind == "reconcile" {
+            let e = rec_seq.entry(i.clone()).or_insert(ev.seq);
+            *e = (*e).max(ev.seq);
+            if let Ok(d) = kalshi_journal::py_json_loads(&ev.data) {
+                let f_new = num_strict(&d, "fill").unwrap_or(f64::NEG_INFINITY);
+                let keep_old = last_rec.get(&i).is_some_and(|old| {
+                    num_strict(old, "fill").unwrap_or(f64::NEG_INFINITY) > f_new
+                });
+                if !keep_old {
+                    last_rec.insert(i, d);
+                }
+            }
+        } else if OPERATOR_FILL_EVENTS.contains(&ev.kind.as_str()) {
+            let e = op_seq.entry(i).or_insert(ev.seq);
+            *e = (*e).max(ev.seq);
+        }
+    }
+    let num = |d: &Value, k: &str| num_strict(d, k).ok();
+    let mut out = Vec::new();
+    for r in ledger.rows()? {
+        let buy = r.action.as_deref() != Some("sell");
+        let operator_last = op_seq
+            .get(&r.intent)
+            .is_some_and(|o| rec_seq.get(&r.intent).is_none_or(|x| o > x));
+        let rec = if operator_last {
+            None
+        } else {
+            last_rec.get(&r.intent)
+        };
+        let ex = rec.and_then(|d| Some((num(d, "fill")?, num(d, "cost")?, num(d, "fees")?)));
+        let (fill, trade, source) = match ex {
+            Some((fill, cost, fees)) => (
+                fill,
+                if buy {
+                    -(cost + fees)
+                } else {
+                    fill - cost - fees
+                },
+                TradeSource::Exchange,
+            ),
+            None => {
+                let m = r.matched_f64()?;
+                if m <= 0.0 && !operator_last {
+                    continue;
+                }
+                let p = r
+                    .avg_price
+                    .as_deref()
+                    .and_then(|s| s.trim().parse::<f64>().ok())
+                    .unwrap_or(0.0);
+                let f = r
+                    .fee
+                    .as_deref()
+                    .and_then(|s| s.trim().parse::<f64>().ok())
+                    .unwrap_or(0.0);
+                let src = if operator_last {
+                    TradeSource::Operator
+                } else {
+                    TradeSource::Estimated
+                };
+                if m <= 0.0 {
+                    (0.0, 0.0, src)
+                } else {
+                    (m, if buy { -(m * p + f) } else { m * p - f }, src)
+                }
+            }
+        };
+        out.push(TradeCash {
+            intent: r.intent,
+            market: r.market,
+            outcome: r.outcome,
+            buy,
+            fill,
+            trade,
+            source,
+        });
+    }
+    Ok(out)
+}
+
+pub const OPERATOR_FILL_EVENTS: [&str; 2] = ["operator_resolve", "operator_correct_fill"];
 
 pub fn is_duplicate_reject(code: u16, text: &str) -> bool {
     let _ = code;
@@ -1751,32 +1891,34 @@ impl OperatorDesk {
     ) -> Result<f64> {
         operator_settle_on(&self.ledger, market, result, operator, note)
     }
+
+    pub fn resettle(
+        &self,
+        market: &str,
+        result: ManualSettle,
+        operator: &str,
+        note: &str,
+    ) -> Result<Resettled> {
+        operator_resettle_on(&self.ledger, market, result, operator, note, "resettle")
+    }
+
+    pub fn correct_fill(
+        &self,
+        intent: &str,
+        matched: f64,
+        avg_price: Option<f64>,
+        fee: f64,
+        operator: &str,
+        note: &str,
+    ) -> Result<FillCorrection> {
+        operator_correct_fill_on(&self.ledger, intent, matched, avg_price, fee, operator, note)
+    }
 }
 
-fn operator_settle_on(
-    ledger: &Ledger,
-    market: &str,
+fn market_pnl(
+    rows: &[OrderRow],
     result: ManualSettle,
-    operator: &str,
-    note: &str,
-) -> Result<f64> {
-    let bad = |m: String| Err(ExecError::Operator(m));
-    if operator.trim().is_empty() || note.trim().is_empty() {
-        return bad("操作者与原因都必须给".into());
-    }
-    let Some(halt) = ledger.halt()?.filter(|h| !h.is_empty()) else {
-        return bad("账本没有停机闩锁:人工结算只在停机状态下可用".into());
-    };
-    if ledger.settlement(market)?.is_some() {
-        return bad(format!("市场 {market} 已经结算过"));
-    }
-    let rows = ledger.rows_where("market=?", [market])?;
-    if let Some(r) = rows.iter().find(|r| r.is_active()) {
-        return bad(format!(
-            "市场 {market} 还有未了结的行 {}({}):先定终态",
-            r.intent, r.status
-        ));
-    }
+) -> std::result::Result<(f64, usize, Option<f64>), String> {
     let win = match result {
         ManualSettle::Yes => Some("Up"),
         ManualSettle::No => Some("Down"),
@@ -1784,8 +1926,8 @@ fn operator_settle_on(
     };
     let (mut pnl, mut held, mut legs) = (0.0f64, 0.0f64, 0usize);
     let mut close_ts = None;
-    for r in &rows {
-        let m = r.matched_f64()?;
+    for r in rows {
+        let m = r.matched_f64().map_err(|e| e.to_string())?;
         if m <= 0.0 {
             continue;
         }
@@ -1799,7 +1941,7 @@ fn operator_settle_on(
             Some(s) => s.trim().parse::<f64>().ok().filter(|f| f.is_finite()),
         };
         let (Some(price), Some(fee)) = (price, fee) else {
-            return bad(format!(
+            return Err(format!(
                 "意图号 {} 成交张数 > 0 但均价或手续费读不出,不结算",
                 r.intent
             ));
@@ -1828,6 +1970,42 @@ fn operator_settle_on(
             };
         }
     }
+    if win.is_some() {
+        pnl += 0.0f64.max(py_round_n(held, 6));
+    }
+    Ok((py_round_n(pnl, 6), legs, close_ts))
+}
+
+fn operator_settle_on(
+    ledger: &Ledger,
+    market: &str,
+    result: ManualSettle,
+    operator: &str,
+    note: &str,
+) -> Result<f64> {
+    let bad = |m: String| Err(ExecError::Operator(m));
+    if operator.trim().is_empty() || note.trim().is_empty() {
+        return bad("操作者与原因都必须给".into());
+    }
+    let Some(halt) = ledger.halt()?.filter(|h| !h.is_empty()) else {
+        return bad("账本没有停机闩锁:人工结算只在停机状态下可用".into());
+    };
+    if ledger.settlement(market)?.is_some() {
+        return bad(format!(
+            "市场 {market} 已经结算过(要改结果用 resettle,带审计)"
+        ));
+    }
+    let rows = ledger.rows_where("market=?", [market])?;
+    if let Some(r) = rows.iter().find(|r| r.is_active()) {
+        return bad(format!(
+            "市场 {market} 还有未了结的行 {}({}):先定终态",
+            r.intent, r.status
+        ));
+    }
+    let (pnl, legs, close_ts) = match market_pnl(&rows, result) {
+        Ok(x) => x,
+        Err(m) => return bad(m),
+    };
     if legs == 0 {
         return bad(format!("市场 {market} 没有成交张数 > 0 的腿,不用结算"));
     }
@@ -1836,15 +2014,22 @@ fn operator_settle_on(
             "市场 {market} 的腿里读不出收盘时刻(decision.close_ts)"
         ));
     };
-    if win.is_some() {
-        pnl += 0.0f64.max(py_round_n(held, 6));
+    let now = ledger.now();
+    if now.is_nan() || now < close_ts {
+        return bad(format!(
+            "市场 {market} 还没收盘(收盘时刻 {close_ts},现在 {now}):不许人工结算"
+        ));
     }
-    let pnl = py_round_n(pnl, 6);
     let r = result.as_str();
-    let tx = ledger
-        .conn()
-        .unchecked_transaction()
-        .map_err(JournalError::from)?;
+    let tx = ledger.begin_immediate()?;
+    if let Some(have) = ledger.settlement(market)? {
+        drop(tx);
+        return bad(format!(
+            "市场 {market} 刚被结算为 {}(来源 {}),没有写入;要改结果用 resettle",
+            have.result.unwrap_or_default(),
+            have.source.unwrap_or_default()
+        ));
+    }
     ledger.settle(market, close_ts, r, &Value::Null, pnl, "operator")?;
     ledger.event(
         None,
@@ -1862,6 +2047,218 @@ fn operator_settle_on(
     Ok(pnl)
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct Resettled {
+    pub old_result: String,
+    pub old_pnl: Option<f64>,
+    pub new_result: String,
+    pub new_pnl: f64,
+    pub changed: bool,
+}
+
+fn operator_resettle_on(
+    ledger: &Ledger,
+    market: &str,
+    result: ManualSettle,
+    operator: &str,
+    note: &str,
+    via: &str,
+) -> Result<Resettled> {
+    let bad = |m: String| Err(ExecError::Operator(m));
+    if operator.trim().is_empty() || note.trim().is_empty() {
+        return bad("操作者与原因都必须给".into());
+    }
+    let Some(halt) = ledger.halt()?.filter(|h| !h.is_empty()) else {
+        return bad("账本没有停机闩锁:改结算只在停机状态下可用".into());
+    };
+    let Some(have) = ledger.settlement(market)? else {
+        return bad(format!(
+            "市场 {market} 还没有结算行(没结算过的用 settle)"
+        ));
+    };
+    let rows = ledger.rows_where("market=?", [market])?;
+    if let Some(r) = rows.iter().find(|r| r.is_active()) {
+        return bad(format!(
+            "市场 {market} 还有未了结的行 {}({}):先定终态",
+            r.intent, r.status
+        ));
+    }
+    let (pnl, legs, close_rows) = match market_pnl(&rows, result) {
+        Ok(x) => x,
+        Err(m) => return bad(m),
+    };
+    let old_result = have.result.clone().unwrap_or_default();
+    let old_pnl = have
+        .pnl
+        .as_deref()
+        .and_then(|x| x.trim().parse::<f64>().ok());
+    let r = result.as_str();
+    let same = old_result == r && old_pnl.is_some_and(|o| (o - pnl).abs() < 1e-9);
+    if same {
+        return Ok(Resettled {
+            old_result,
+            old_pnl,
+            new_result: r.into(),
+            new_pnl: pnl,
+            changed: false,
+        });
+    }
+    let Some(close_ts) = have.close_ts.or(close_rows) else {
+        return bad(format!("市场 {market} 读不出收盘时刻"));
+    };
+    let ev = match (&have.expiration_value, old_result == r) {
+        (Some(x), true) => Value::String(x.clone()),
+        _ => Value::Null,
+    };
+    let tx = ledger.begin_immediate()?;
+    let now_have = ledger.settlement(market)?;
+    if now_have.as_ref().map(|x| (&x.result, &x.pnl)) != Some((&have.result, &have.pnl)) {
+        drop(tx);
+        return bad(format!(
+            "市场 {market} 的结算行刚被别处改过,没有写入;请重新查看"
+        ));
+    }
+    ledger.settle(market, close_ts, r, &ev, pnl, "operator")?;
+    ledger.event(
+        None,
+        "operator_resettle",
+        &json!({"operator": operator, "note": note, "market": market, "via": via, "halt": halt, "legs": legs,
+                "old_result": old_result, "old_pnl": old_pnl, "old_source": have.source,
+                "new_result": r, "new_pnl": pnl}),
+        None,
+    )?;
+    tx.commit().map_err(JournalError::from)?;
+    Ok(Resettled {
+        old_result,
+        old_pnl,
+        new_result: r.into(),
+        new_pnl: pnl,
+        changed: true,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FillCorrection {
+    pub status: OrderStatus,
+    pub resettled: Option<Resettled>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn operator_correct_fill_on(
+    ledger: &Ledger,
+    intent: &str,
+    matched: f64,
+    avg_price: Option<f64>,
+    fee: f64,
+    operator: &str,
+    note: &str,
+) -> Result<FillCorrection> {
+    let bad = |m: String| Err(ExecError::Operator(m));
+    if operator.trim().is_empty() || note.trim().is_empty() {
+        return bad("操作者与说明都必须给".into());
+    }
+    let Some(halt) = ledger.halt()?.filter(|h| !h.is_empty()) else {
+        return bad("账本没有停机闩锁:改成交数只在停机状态下可用".into());
+    };
+    let Some(row) = ledger.rows_where("intent=?", [intent])?.into_iter().next() else {
+        return bad(format!("账本里没有意图号 {intent}"));
+    };
+    let from = match row.status_enum() {
+        Some(st @ (OrderStatus::Filled | OrderStatus::Cancelled)) => st,
+        _ => {
+            return bad(format!(
+                "意图号 {intent} 的状态是 {}:只改已了结(FILLED / CANCELLED)的行;在途的用 resolve",
+                row.status
+            ))
+        }
+    };
+    let shares = row_shares(&row);
+    let m0 = row.matched_f64().unwrap_or(0.0);
+    if !(matched.is_finite() && fee.is_finite()) || avg_price.is_some_and(|p| !p.is_finite()) {
+        return bad("成交量 / 均价 / 费必须是有限数".into());
+    }
+    if matched < 0.0 || matched > shares + OPERATOR_QTY_TOL {
+        return bad(format!("成交量 {matched} 须在 [0, {shares}] 内"));
+    }
+    let m = matched.min(shares);
+    if (m - m0).abs() <= 1e-9 {
+        return bad(format!(
+            "成交量 {m} 与账本已记的相同,不用改(只改费不走这条)"
+        ));
+    }
+    let (price, f) = if m > 0.0 {
+        let Some(p) = avg_price else {
+            return bad("成交量 > 0 时须给均价(本方向的价:Down 单填 NO 价)".into());
+        };
+        let p4 = p * 1e4;
+        if !(0.01 - EPS..=0.99 + EPS).contains(&p) || (p4 - p4.round()).abs() > 1e-6 {
+            return bad(format!("均价 {p} 须在 [0.01, 0.99] 内且最多四位小数"));
+        }
+        let cap = MAX_FEE_PER_SHARE * m + FEE_SLACK;
+        if fee < 0.0 || fee > cap + EPS {
+            return bad(format!("费 {fee} 须在 [0, {cap:.4}] 内"));
+        }
+        (Some(p), fee)
+    } else {
+        if fee != 0.0 {
+            return bad("成交量为 0 时费必须是 0".into());
+        }
+        (None, 0.0)
+    };
+    let status = if m >= shares - EPS {
+        OrderStatus::Filled
+    } else {
+        OrderStatus::Cancelled
+    };
+    let charge = py_round_n(m * price.unwrap_or(0.0) + f, 6);
+    let audit = json!({"operator": operator, "note": note, "halt": halt, "client_id": client_order_id(intent),
+                       "from_status": row.status, "old": {"matched": row.matched, "avg_price": row.avg_price, "fee": row.fee},
+                       "new": {"matched": m, "avg_price": price, "fee": f}});
+    let done = ledger.update_order_guarded(
+        intent,
+        &[from],
+        None,
+        status,
+        &[
+            OrderSet::Matched(PyNum::Float(m)),
+            OrderSet::AvgPrice(price.map(PyNum::Float)),
+            OrderSet::Fee(Some(PyNum::Float(f))),
+            OrderSet::Charge(PyNum::Float(charge)),
+        ],
+        Some(("operator_correct_fill", &audit)),
+    )?;
+    if !done {
+        return bad(format!(
+            "意图号 {intent} 的行已被别处改过(状态不再是 {}),没有写入;请重新查看",
+            from.as_str()
+        ));
+    }
+    let resettled = match ledger.settlement(&row.market)? {
+        Some(have) => {
+            let res = have
+                .result
+                .as_deref()
+                .and_then(ManualSettle::parse)
+                .ok_or_else(|| {
+                    ExecError::Operator(format!(
+                        "成交数已改;市场 {} 的结算结果 {:?} 不认识,请用 resettle 指定结果重算",
+                        row.market, have.result
+                    ))
+                })?;
+            Some(
+                operator_resettle_on(ledger, &row.market, res, operator, note, "correct_fill")
+                    .map_err(|e| {
+                        ExecError::Operator(format!(
+                            "成交数已改;重算结算失败({e}),请用 resettle 重算"
+                        ))
+                    })?,
+            )
+        }
+        None => None,
+    };
+    Ok(FillCorrection { status, resettled })
+}
+
 pub fn void_refunds(ledger: &Ledger) -> Result<f64> {
     let void: HashSet<String> = ledger
         .settled()?
@@ -1872,60 +2269,9 @@ pub fn void_refunds(ledger: &Ledger) -> Result<f64> {
     if void.is_empty() {
         return Ok(0.0);
     }
-    let mut last_rec: HashMap<String, Value> = HashMap::new();
-    for ev in ledger.events()? {
-        if ev.kind == "reconcile" {
-            if let (Some(i), Ok(d)) = (ev.intent, kalshi_journal::py_json_loads(&ev.data)) {
-                let f_new = num_strict(&d, "fill").unwrap_or(f64::NEG_INFINITY);
-                let keep_old = last_rec.get(&i).is_some_and(|old| {
-                    num_strict(old, "fill").unwrap_or(f64::NEG_INFINITY) > f_new
-                });
-                if !keep_old {
-                    last_rec.insert(i, d);
-                }
-            }
-        }
-    }
-    let num = |d: &Value, k: &str| num_strict(d, k).ok();
-    let mut refund = 0.0f64;
-    for r in ledger.rows()? {
-        if !void.contains(&r.market) {
-            continue;
-        }
-        let buy = r.action.as_deref() != Some("sell");
-        let rec = last_rec.get(&r.intent);
-        let trade =
-            match rec.and_then(|d| Some((num(d, "fill")?, num(d, "cost")?, num(d, "fees")?))) {
-                Some((fill, cost, fees)) => {
-                    if buy {
-                        -(cost + fees)
-                    } else {
-                        fill - cost - fees
-                    }
-                }
-                None => {
-                    let m = r.matched_f64()?;
-                    if m <= 0.0 {
-                        continue;
-                    }
-                    let p = r
-                        .avg_price
-                        .as_deref()
-                        .and_then(|s| s.trim().parse::<f64>().ok())
-                        .unwrap_or(0.0);
-                    let f = r
-                        .fee
-                        .as_deref()
-                        .and_then(|s| s.trim().parse::<f64>().ok())
-                        .unwrap_or(0.0);
-                    if buy {
-                        -(m * p + f)
-                    } else {
-                        m * p - f
-                    }
-                }
-            };
-        refund -= trade;
-    }
-    Ok(refund)
+    Ok(-trade_cash(ledger)?
+        .into_iter()
+        .filter(|t| void.contains(&t.market))
+        .map(|t| t.trade)
+        .sum::<f64>())
 }

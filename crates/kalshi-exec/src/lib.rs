@@ -12,6 +12,6 @@ pub use exec::{
     ManualResolution, NoHooks, OperatorDesk, RecoverReport, RejectClass, Settled, SubmitOutcome,
     TickReport,
 };
-pub use exec::{void_refunds, ManualSettle};
+pub use exec::{void_refunds, FillCorrection, ManualSettle, Resettled, OPERATOR_FILL_EVENTS};
 pub use parse::{Ack, Balance, ExOrderStatus, OrderView};
 pub use req::{client_order_id, order_body, Action, InvalidReq, OrderReq, Side};

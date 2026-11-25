@@ -460,6 +460,12 @@ async fn rest_conn(
                     retry_after,
                     body,
                 } => {
+                    if method == "GET" && path.starts_with("/trade-api/v2/markets/") {
+                        let d = ex.with(|st| st.market_get_delay);
+                        if !d.is_zero() {
+                            tokio::time::sleep(d).await;
+                        }
+                    }
                     write_reply(&mut s, code, retry_after.as_deref(), &body).await?;
                     continue;
                 }
@@ -622,6 +628,7 @@ pub struct ExState {
     pub dup_reject_only_open: bool,
     pub extra_fills: Vec<Value>,
     pub orders_page_size: usize,
+    pub market_get_delay: Duration,
 }
 
 #[derive(Default)]

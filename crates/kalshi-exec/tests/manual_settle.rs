@@ -40,12 +40,13 @@ fn leg(l: &Ledger, id: &str, market: &str, side: &str, m: f64, p: f64, fee: f64)
     .unwrap();
 }
 
+const AFTER_CLOSE: f64 = 1_800_000_100.0;
+
 fn desk(tag: &str) -> (OperatorDesk, PathBuf) {
     let p = tmp(tag);
-    (
-        OperatorDesk::new(Ledger::open(&p, "kplive:t", "live").unwrap()),
-        p,
-    )
+    let mut l = Ledger::open(&p, "kplive:t", "live").unwrap();
+    l.set_clock(|| AFTER_CLOSE);
+    (OperatorDesk::new(l), p)
 }
 
 #[test]
