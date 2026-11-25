@@ -700,3 +700,42 @@ fn open_read_only_writes_nothing() {
         .unwrap();
     assert_eq!(n, 1);
 }
+
+#[test]
+fn update_order_joins_callers_transaction() {
+    let p = tmp_db();
+    let l = Ledger::open(&p, "fp1", "live").unwrap();
+    l.insert_order(&intent("n1", "Up", json!(5), 0.5), "live")
+        .unwrap();
+    {
+        let tx = l.begin_immediate().unwrap();
+        assert!(l.in_transaction());
+        assert!(l.begin_immediate_nested().unwrap().is_none());
+        l.update_order("n1", OrderStatus::Cancelled, &[]).unwrap();
+        let ok = l
+            .update_order_guarded_meta(
+                "n1",
+                &[OrderStatus::Cancelled],
+                None,
+                OrderStatus::Filled,
+                &[],
+                None,
+                Some(("k", &|_old: Option<String>| Some("v".to_string()))),
+            )
+            .unwrap();
+        assert!(ok);
+        drop(tx);
+    }
+    assert!(!l.in_transaction());
+    assert_eq!(l.rows().unwrap()[0].status, "PREPARING", "一起回滚");
+    assert!(l.meta("k").unwrap().is_none());
+    l.update_order("n1", OrderStatus::Cancelled, &[]).unwrap();
+    assert_eq!(l.rows().unwrap()[0].status, "CANCELLED");
+    let tx = l
+        .begin_immediate_nested()
+        .unwrap()
+        .expect("没有外层事务时开新的");
+    l.update_order("n1", OrderStatus::Filled, &[]).unwrap();
+    tx.commit().unwrap();
+    assert_eq!(l.rows().unwrap()[0].status, "FILLED");
+}

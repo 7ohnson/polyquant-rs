@@ -16,6 +16,11 @@ pub use exec::{
     ManualResolution, NoHooks, OperatorDesk, RecoverReport, RejectClass, Settled, SubmitOutcome,
     TickReport,
 };
+pub use exec::{
+    fill_mismatch_meta_unreadable, rebuild_fill_mismatches, settle_checks, settle_conflicts,
+    settle_unverified, settle_verified_at, void_refunds_by_market, SettleCheck,
+    SETTLE_CHECK_EVENTS, SETTLE_CONFLICT_HALT,
+};
 pub use exec::{void_refunds, FillCorrection, ManualSettle, Resettled, OPERATOR_FILL_EVENTS};
 pub use parse::{Ack, Balance, ExOrderStatus, OrderView};
 pub use req::{client_order_id, order_body, Action, InvalidReq, OrderReq, Side};

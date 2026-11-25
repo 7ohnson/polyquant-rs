@@ -558,6 +558,18 @@ impl Ledger {
         )?)
     }
 
+    pub fn begin_immediate_nested(&self) -> Result<Option<rusqlite::Transaction<'_>>> {
+        if self.db.is_autocommit() {
+            Ok(Some(self.begin_immediate()?))
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub fn in_transaction(&self) -> bool {
+        !self.db.is_autocommit()
+    }
+
     // ---------------- meta
 
     pub fn meta(&self, k: &str) -> Result<Option<String>> {
@@ -707,16 +719,22 @@ impl Ledger {
             );
         }
         let at = self.now();
-        let tx = self.db.unchecked_transaction()?;
-        tx.execute(
+        let tx = if self.db.is_autocommit() {
+            Some(self.db.unchecked_transaction()?)
+        } else {
+            None
+        };
+        self.db.execute(
             &format!("UPDATE orders SET status=?{sets} WHERE intent=?"),
             rusqlite::params_from_iter(vals.iter()),
         )?;
-        tx.execute(
+        self.db.execute(
             "INSERT INTO events(at,intent,kind,data) VALUES(?,?,?,?)",
             params![at, intent, status, py_json_dumps(&Value::Object(data))],
         )?;
-        tx.commit()?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
         Ok(())
     }
 
@@ -798,20 +816,23 @@ impl Ledger {
             );
         }
         let at = self.now();
-        let tx = if meta_edit.is_some() {
-            rusqlite::Transaction::new_unchecked(
+        let own = if !self.db.is_autocommit() {
+            None
+        } else if meta_edit.is_some() {
+            Some(rusqlite::Transaction::new_unchecked(
                 &self.db,
                 rusqlite::TransactionBehavior::Immediate,
-            )?
+            )?)
         } else {
-            self.db.unchecked_transaction()?
+            Some(self.db.unchecked_transaction()?)
         };
+        let tx = &self.db;
         let n = tx.execute(
             &format!("UPDATE orders SET status=?{sets} WHERE intent=?{guard}"),
             rusqlite::params_from_iter(vals.iter()),
         )?;
         if n == 0 {
-            drop(tx);
+            drop(own);
             return Ok(false);
         }
         if let Some((k, f)) = meta_edit {
@@ -838,7 +859,9 @@ impl Ledger {
             "INSERT INTO events(at,intent,kind,data) VALUES(?,?,?,?)",
             params![at, intent, status, py_json_dumps(&Value::Object(data))],
         )?;
-        tx.commit()?;
+        if let Some(own) = own {
+            own.commit()?;
+        }
         Ok(true)
     }
 

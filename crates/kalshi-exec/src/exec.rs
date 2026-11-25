@@ -118,9 +118,188 @@ pub enum RejectKind {
 
 pub const META_FILL_MISMATCH: &str = "exec_fill_mismatch";
 const ZERO_RECHECK_S: f64 = 5.0;
+pub const ZERO_RECHECK_MAX: usize = 32;
 
 pub const META_ERR_STREAK: &str = "exec_err_streak";
 pub const FILL_PENDING_HALT: &str = "reconcile_fill_pending";
+pub const SETTLE_CONFLICT_HALT: &str = "settle_conflict";
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum SettleCheck {
+    Verify { result: String },
+    Conflict {
+        ledger_result: String,
+        exchange_result: String,
+        at: f64,
+    },
+}
+
+pub const SETTLE_CHECK_EVENTS: [&str; 5] = [
+    "operator_settle",
+    "operator_resettle",
+    "settle_conflict",
+    "settle_verified",
+    "operator_confirm_settle",
+];
+
+pub fn settle_checks(ledger: &Ledger) -> Result<BTreeMap<String, SettleCheck>> {
+    let q = format!(
+        "SELECT kind, data, at FROM events WHERE kind IN ({}) ORDER BY seq",
+        SETTLE_CHECK_EVENTS
+            .iter()
+            .map(|k| format!("'{k}'"))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    let rows: Vec<(String, String, f64)> = {
+        let mut st = ledger.conn().prepare(&q).map_err(JournalError::from)?;
+        let it = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(JournalError::from)?;
+        it.collect::<std::result::Result<_, _>>()
+            .map_err(JournalError::from)?
+    };
+    let mut out: BTreeMap<String, SettleCheck> = BTreeMap::new();
+    for (kind, data, at) in rows {
+        let Ok(d) = kalshi_journal::py_json_loads(&data) else {
+            continue;
+        };
+        let s = |k: &str| d.get(k).and_then(Value::as_str).map(String::from);
+        let Some(m) = s("market") else {
+            continue;
+        };
+        match kind.as_str() {
+            "operator_settle" => {
+                out.insert(
+                    m,
+                    SettleCheck::Verify {
+                        result: s("result").unwrap_or_default(),
+                    },
+                );
+            }
+            "operator_resettle" => {
+                if s("via").as_deref() != Some("correct_fill") {
+                    out.insert(
+                        m,
+                        SettleCheck::Verify {
+                            result: s("new_result").unwrap_or_default(),
+                        },
+                    );
+                }
+            }
+            "settle_conflict" => {
+                out.insert(
+                    m,
+                    SettleCheck::Conflict {
+                        ledger_result: s("ledger_result").unwrap_or_default(),
+                        exchange_result: s("exchange_result").unwrap_or_default(),
+                        at,
+                    },
+                );
+            }
+            _ => {
+                out.remove(&m);
+            }
+        }
+    }
+    Ok(out)
+}
+
+pub fn settle_conflicts(ledger: &Ledger) -> Result<BTreeMap<String, (String, String)>> {
+    Ok(settle_checks(ledger)?
+        .into_iter()
+        .filter_map(|(m, c)| match c {
+            SettleCheck::Conflict {
+                ledger_result,
+                exchange_result,
+                ..
+            } => Some((m, (ledger_result, exchange_result))),
+            _ => None,
+        })
+        .collect())
+}
+
+pub fn settle_unverified(ledger: &Ledger) -> Result<BTreeMap<String, String>> {
+    Ok(settle_checks(ledger)?
+        .into_iter()
+        .filter_map(|(m, c)| match c {
+            SettleCheck::Verify { result } => Some((m, result)),
+            _ => None,
+        })
+        .collect())
+}
+
+pub fn settle_verified_at(ledger: &Ledger) -> Result<BTreeMap<String, f64>> {
+    let mut st = ledger
+        .conn()
+        .prepare(
+            "SELECT data, at FROM events WHERE kind IN ('settle_verified','operator_confirm_settle') ORDER BY seq",
+        )
+        .map_err(JournalError::from)?;
+    let rows: Vec<(String, f64)> = st
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(JournalError::from)?
+        .collect::<std::result::Result<_, _>>()
+        .map_err(JournalError::from)?;
+    let mut out = BTreeMap::new();
+    for (data, at) in rows {
+        if let Some(m) = kalshi_journal::py_json_loads(&data)
+            .ok()
+            .and_then(|d| d.get("market").and_then(Value::as_str).map(String::from))
+        {
+            out.insert(m, at);
+        }
+    }
+    Ok(out)
+}
+
+pub fn rebuild_fill_mismatches(ledger: &Ledger) -> Result<BTreeMap<String, Value>> {
+    let mut last_reg: HashMap<String, (i64, Value, f64)> = HashMap::new();
+    let mut last_done: HashMap<String, i64> = HashMap::new();
+    for ev in ledger.events()? {
+        let Some(i) = ev.intent.clone() else {
+            continue;
+        };
+        match ev.kind.as_str() {
+            "halt" | "fill_mismatch_pending" => {
+                let Ok(d) = kalshi_journal::py_json_loads(&ev.data) else {
+                    continue;
+                };
+                let code = d.get("code").and_then(Value::as_str).unwrap_or("");
+                if matches!(
+                    code,
+                    "reconcile_fill_above_ledger" | "reconcile_fill_below_ledger"
+                ) {
+                    last_reg.insert(i, (ev.seq, d, ev.at));
+                }
+            }
+            "operator_correct_fill" | "operator_confirm_fill" => {
+                last_done.insert(i, ev.seq);
+            }
+            _ => {}
+        }
+    }
+    let mut out = BTreeMap::new();
+    for (i, (seq, d, at)) in last_reg {
+        if last_done.get(&i).is_some_and(|x| *x > seq) {
+            continue;
+        }
+        let g = |k: &str| d.get(k).cloned().unwrap_or(Value::Null);
+        out.insert(
+            i,
+            json!({"ledger": g("ledger"), "exchange": g("exchange"), "ledger_fill": g("ledger_fill"),
+                   "exchange_fill": g("exchange_fill"), "code": g("code"), "at": at, "rebuilt": true}),
+        );
+    }
+    Ok(out)
+}
+
+pub fn fill_mismatch_meta_unreadable(ledger: &Ledger) -> Result<Option<String>> {
+    Ok(match ledger.meta(META_FILL_MISMATCH)? {
+        Some(s) if !matches!(serde_json::from_str::<Value>(&s), Ok(Value::Object(_))) => Some(s),
+        _ => None,
+    })
+}
 
 pub fn fill_mismatches(ledger: &Ledger) -> Result<BTreeMap<String, Value>> {
     Ok(parse_mismatches(ledger.meta(META_FILL_MISMATCH)?))
@@ -446,19 +625,30 @@ impl Executor {
         Ok(())
     }
 
-    fn latch_if_fill_pending(&mut self) -> Result<bool> {
+    fn latch_if_fill_pending(&mut self) -> Result<Option<&'static str>> {
         let pend = fill_mismatches(&self.ledger)?;
-        if pend.is_empty() {
-            return Ok(false);
+        if !pend.is_empty() {
+            if self.ledger.latch_halt(FILL_PENDING_HALT)? {
+                self.event(
+                    None,
+                    "halt",
+                    json!({"code": FILL_PENDING_HALT, "intents": pend.keys().collect::<Vec<_>>()}),
+                )?;
+            }
+            return Ok(Some(FILL_PENDING_HALT));
         }
-        if self.ledger.latch_halt(FILL_PENDING_HALT)? {
-            self.event(
-                None,
-                "halt",
-                json!({"code": FILL_PENDING_HALT, "intents": pend.keys().collect::<Vec<_>>()}),
-            )?;
+        let conf = settle_conflicts(&self.ledger)?;
+        if !conf.is_empty() {
+            if self.ledger.latch_halt(SETTLE_CONFLICT_HALT)? {
+                self.event(
+                    None,
+                    "halt",
+                    json!({"code": SETTLE_CONFLICT_HALT, "markets": conf.keys().collect::<Vec<_>>(), "pending": true}),
+                )?;
+            }
+            return Ok(Some(SETTLE_CONFLICT_HALT));
         }
-        Ok(true)
+        Ok(None)
     }
 
     fn row(&self, intent: &str) -> Result<Option<OrderRow>> {
@@ -590,8 +780,8 @@ impl Executor {
         if let Some(h) = self.ledger.halt()?.filter(|h| !h.is_empty()) {
             return Err(ExecError::Halted(h));
         }
-        if self.latch_if_fill_pending()? {
-            return Err(ExecError::Halted(FILL_PENDING_HALT.into()));
+        if let Some(why) = self.latch_if_fill_pending()? {
+            return Err(ExecError::Halted(why.into()));
         }
         let now = self.clock.wall();
         let stale = if now >= req.close_ts {
@@ -1342,7 +1532,7 @@ impl Executor {
         operator: &str,
         note: &str,
     ) -> Result<OrderStatus> {
-        let st = operator_resolve_on(&self.ledger, intent, res, operator, note)?;
+        let st = operator_resolve_on(&self.ledger, intent, res, operator, note, None)?;
         self.unknowns.remove(intent);
         Ok(st)
     }
@@ -1388,13 +1578,24 @@ impl Executor {
             }
         }
         let v = self.ledger.restore_view()?;
+        let mut has_leg: HashSet<String> = HashSet::new();
         for r in &v.unsettled {
+            if r.is_active() || r.matched_f64().unwrap_or(1.0) > 0.0 {
+                has_leg.insert(r.market.clone());
+            }
             if let Some(c) = r
                 .decision_json()
                 .ok()
                 .and_then(|d| d.get("close_ts").and_then(Value::as_f64))
             {
                 self.track_market(&r.market, c);
+            }
+        }
+        let wall = self.clock.wall();
+        let mono = self.clock.mono();
+        for (m, c) in self.markets.clone() {
+            if !has_leg.contains(&m) && c <= wall {
+                self.settled_zero.insert(m, mono);
             }
         }
         for r in self.ledger.active_rows()? {
@@ -1475,6 +1676,19 @@ impl Executor {
 
     pub async fn poll_settlements(&mut self) -> Result<Vec<Settled>> {
         let now = self.clock.wall();
+        let checks = settle_checks(&self.ledger)?;
+        let mut verify: HashSet<String> = HashSet::new();
+        for (m, c) in &checks {
+            if let SettleCheck::Verify { .. } = c {
+                verify.insert(m.clone());
+                self.settled_local.remove(m);
+                if !self.markets.contains_key(m) {
+                    if let Some(c) = self.ledger.settlement(m)?.and_then(|s| s.close_ts) {
+                        self.track_market(m, c);
+                    }
+                }
+            }
+        }
         let mut due: Vec<(String, f64)> = self
             .markets
             .iter()
@@ -1491,13 +1705,19 @@ impl Executor {
                 .copied()
                 .unwrap_or(f64::NEG_INFINITY)
         };
-        due.sort_by(|a, b| last(&a.0).total_cmp(&last(&b.0)).then(a.1.total_cmp(&b.1)));
+        due.sort_by(|a, b| last(&a.0).total_cmp(&last(&b.0)).then(b.1.total_cmp(&a.1)));
         let mono = self.clock.mono();
-        let recheck: Vec<String> = self
+        let mut recheck: Vec<(f64, String)> = self
             .settled_zero
             .iter()
             .filter(|(_, t)| mono - **t >= ZERO_RECHECK_S)
-            .map(|(m, _)| m.clone())
+            .map(|(m, t)| (*t, m.clone()))
+            .collect();
+        recheck.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        let recheck: Vec<String> = recheck
+            .into_iter()
+            .take(ZERO_RECHECK_MAX)
+            .map(|(_, m)| m)
             .collect();
         for m in recheck {
             let rows = self.ledger.rows_where("market=?", [&m])?;
@@ -1523,7 +1743,7 @@ impl Executor {
             if picked.len() >= self.cfg.settle_max_per_poll {
                 break;
             }
-            if self.ledger.settlement(&m)?.is_some() {
+            if self.ledger.settlement(&m)?.is_some() && !verify.contains(&m) {
                 self.settled_local.insert(m);
                 continue;
             }
@@ -1629,6 +1849,18 @@ impl Executor {
         let tx = self.ledger.begin_immediate()?;
         if let Some(have) = self.ledger.settlement(market)? {
             let theirs = have.result.clone().unwrap_or_default();
+            let unverified = matches!(
+                settle_checks(&self.ledger)?.get(market),
+                Some(SettleCheck::Verify { .. })
+            );
+            if theirs == result && unverified {
+                self.event(
+                    None,
+                    "settle_verified",
+                    json!({"market": market, "result": result, "ledger_source": have.source,
+                           "via": "exchange", "expiration_value": ev}),
+                )?;
+            }
             if theirs != result {
                 let prev = self.ledger.halt()?.filter(|h| !h.is_empty());
                 if prev.as_deref() != Some("settle_conflict") {
@@ -1643,7 +1875,8 @@ impl Executor {
                     None,
                     "settle_conflict",
                     json!({"market": market, "ledger_result": theirs, "ledger_source": have.source,
-                           "exchange_result": result, "expiration_value": ev}),
+                           "exchange_result": result, "expiration_value": ev,
+                           "found_by": if unverified { "verify" } else { "race" }}),
                 )?;
             }
             tx.commit().map_err(JournalError::from)?;
@@ -1951,10 +2184,11 @@ pub const FEE_SLACK: f64 = 0.01;
 
 pub const OPERATOR_QTY_TOL: f64 = 1e-6;
 
-fn operator_can_resolve(ledger: &Ledger, row: &OrderRow) -> Result<bool> {
+fn operator_can_resolve(ledger: &Ledger, row: &OrderRow, offline: bool) -> Result<bool> {
     Ok(match row.status_enum() {
         Some(OrderStatus::Unknown) => true,
-        Some(OrderStatus::Open) => ledger.is_halted()?,
+        Some(OrderStatus::Open) => offline || ledger.is_halted()?,
+        Some(OrderStatus::Submitting | OrderStatus::Preparing) => offline,
         _ => false,
     })
 }
@@ -1965,18 +2199,28 @@ fn operator_resolve_on(
     res: ManualResolution,
     operator: &str,
     note: &str,
+    offline: Option<&str>,
 ) -> Result<OrderStatus> {
     let bad = |m: String| Err(ExecError::Operator(m));
     if operator.trim().is_empty() || note.trim().is_empty() {
         return bad("操作者与说明都必须给".into());
     }
+    let tx = ledger.begin_immediate_nested()?;
     let Some(row) = ledger.rows_where("intent=?", [intent])?.into_iter().next() else {
         return bad(format!("账本里没有意图号 {intent}"));
     };
-    if !operator_can_resolve(ledger, &row)? {
+    if !operator_can_resolve(ledger, &row, offline.is_some())? {
         return bad(format!(
-            "意图号 {intent} 的状态是 {}:只收 UNKNOWN 行,或账本停机(任何原因)时的 OPEN 行",
+            "意图号 {intent} 的状态是 {}:只收 UNKNOWN 行,或账本停机(任何原因)时的 OPEN 行;\
+             SUBMITTING / PREPARING 行只在 kplive 没在跑(kplive-op 拿得到账本锁)时收",
             row.status
+        ));
+    }
+    if row.status_enum() == Some(OrderStatus::Preparing)
+        && !matches!(res, ManualResolution::NotPlaced)
+    {
+        return bad(format!(
+            "意图号 {intent} 是 PREPARING(下单请求还没发出):只能 --not-placed"
         ));
     }
     let expect = row.status_enum().unwrap_or(OrderStatus::Unknown);
@@ -2046,8 +2290,12 @@ fn operator_resolve_on(
             )
         }
     };
-    let audit = json!({"operator": operator, "note": note, "client_id": cid, "from_status": row.status,
+    let mut audit = json!({"operator": operator, "note": note, "client_id": cid, "from_status": row.status,
                        "resolution": detail});
+    if let Some(lock) = offline {
+        audit["offline"] = json!({"kplive_running": false, "ledger_lock": lock,
+            "note": "kplive 没在跑(kplive-op 拿到了账本锁);kplive-op 不核配置指纹,kplive 因指纹不符起不来时同样可用"});
+    }
     let done = ledger.update_order_guarded(
         intent,
         &[expect],
@@ -2062,16 +2310,27 @@ fn operator_resolve_on(
             expect.as_str()
         ));
     }
+    if let Some(tx) = tx {
+        tx.commit().map_err(JournalError::from)?;
+    }
     Ok(status)
 }
 
 pub struct OperatorDesk {
     ledger: Ledger,
+    offline: Option<String>,
 }
 
 impl OperatorDesk {
     pub fn new(ledger: Ledger) -> Self {
-        OperatorDesk { ledger }
+        OperatorDesk {
+            ledger,
+            offline: None,
+        }
+    }
+
+    pub fn set_owner_absent(&mut self, lock_file: &str) {
+        self.offline = Some(lock_file.to_string());
     }
 
     pub fn ledger(&self) -> &Ledger {
@@ -2086,11 +2345,13 @@ impl OperatorDesk {
 
     pub fn resolvable_rows(&self) -> Result<Vec<OrderRow>> {
         let mut out = Vec::new();
-        for r in self
-            .ledger
-            .rows_with_status(&[OrderStatus::Unknown.as_str(), OrderStatus::Open.as_str()])?
-        {
-            if operator_can_resolve(&self.ledger, &r)? {
+        for r in self.ledger.rows_with_status(&[
+            OrderStatus::Unknown.as_str(),
+            OrderStatus::Open.as_str(),
+            OrderStatus::Submitting.as_str(),
+            OrderStatus::Preparing.as_str(),
+        ])? {
+            if operator_can_resolve(&self.ledger, &r, self.offline.is_some())? {
                 out.push(r);
             }
         }
@@ -2104,7 +2365,14 @@ impl OperatorDesk {
         operator: &str,
         note: &str,
     ) -> Result<OrderStatus> {
-        operator_resolve_on(&self.ledger, intent, res, operator, note)
+        operator_resolve_on(
+            &self.ledger,
+            intent,
+            res,
+            operator,
+            note,
+            self.offline.as_deref(),
+        )
     }
 }
 
@@ -2160,6 +2428,7 @@ impl OperatorDesk {
             return bad("操作者与说明都必须给".into());
         }
         let l = &self.ledger;
+        let tx = l.begin_immediate()?;
         let Some(halt) = l.halt()?.filter(|h| !h.is_empty()) else {
             return bad("账本没有停机闩锁:确认成交数只在停机状态下可用".into());
         };
@@ -2175,10 +2444,8 @@ impl OperatorDesk {
                 row.status
             ));
         }
-        let tx = l.begin_immediate()?;
         let mut pend = fill_mismatches(l)?;
         let Some(entry) = pend.remove(intent) else {
-            drop(tx);
             return bad(format!(
                 "意图号 {intent} 没有未了结的成交不一致记录(kplive-op list 看有哪些)"
             ));
@@ -2217,6 +2484,74 @@ impl OperatorDesk {
             operator,
             note,
         )
+    }
+
+    pub fn confirm_settle(&self, market: &str, operator: &str, note: &str) -> Result<SettleCheck> {
+        let bad = |m: String| Err(ExecError::Operator(m));
+        if operator.trim().is_empty() || note.trim().is_empty() {
+            return bad("操作者与说明都必须给".into());
+        }
+        let l = &self.ledger;
+        let tx = l.begin_immediate()?;
+        let Some(halt) = l.halt()?.filter(|h| !h.is_empty()) else {
+            return bad("账本没有停机闩锁:确认结算只在停机状态下可用".into());
+        };
+        let Some(state) = settle_checks(l)?.remove(market) else {
+            return bad(format!(
+                "市场 {market} 没有待核或冲突的人工结算(kplive-op list 看有哪些)"
+            ));
+        };
+        let ledger_result = l.settlement(market)?.and_then(|s| s.result);
+        let (st, ex) = match &state {
+            SettleCheck::Verify { .. } => ("unverified", Value::Null),
+            SettleCheck::Conflict {
+                exchange_result, ..
+            } => ("conflict", json!(exchange_result)),
+        };
+        l.event(
+            None,
+            "operator_confirm_settle",
+            &json!({"market": market, "operator": operator, "note": note, "halt": halt, "state": st,
+                    "ledger_result": ledger_result, "exchange_result": ex}),
+            None,
+        )?;
+        tx.commit().map_err(JournalError::from)?;
+        Ok(state)
+    }
+
+    pub fn rebuild_fill_mismatch(
+        &self,
+        operator: &str,
+        note: &str,
+    ) -> Result<BTreeMap<String, Value>> {
+        let bad = |m: String| Err(ExecError::Operator(m));
+        if operator.trim().is_empty() || note.trim().is_empty() {
+            return bad("操作者与说明都必须给".into());
+        }
+        let l = &self.ledger;
+        let tx = l.begin_immediate()?;
+        let Some(halt) = l.halt()?.filter(|h| !h.is_empty()) else {
+            return bad("账本没有停机闩锁:重建成交不一致登记只在停机状态下可用".into());
+        };
+        let Some(raw) = fill_mismatch_meta_unreadable(l)? else {
+            return bad(
+                "成交不一致登记读得懂,不用重建(逐单用 correct-fill / confirm-fill 了结)".into(),
+            );
+        };
+        let rebuilt = rebuild_fill_mismatches(l)?;
+        l.event(
+            None,
+            "operator_rebuild_fill_mismatch",
+            &json!({"operator": operator, "note": note, "halt": halt, "raw": raw,
+                    "rebuilt": Value::Object(rebuilt.clone().into_iter().collect())}),
+            None,
+        )?;
+        match dump_mismatches(&rebuilt) {
+            Some(v) => l.set_meta(META_FILL_MISMATCH, &v, false)?,
+            None => l.del_meta(META_FILL_MISMATCH)?,
+        }
+        tx.commit().map_err(JournalError::from)?;
+        Ok(rebuilt)
     }
 }
 
@@ -2292,6 +2627,7 @@ fn operator_settle_on(
     if operator.trim().is_empty() || note.trim().is_empty() {
         return bad("操作者与原因都必须给".into());
     }
+    let tx = ledger.begin_immediate_nested()?;
     let Some(halt) = ledger.halt()?.filter(|h| !h.is_empty()) else {
         return bad("账本没有停机闩锁:人工结算只在停机状态下可用".into());
     };
@@ -2326,15 +2662,6 @@ fn operator_settle_on(
         ));
     }
     let r = result.as_str();
-    let tx = ledger.begin_immediate()?;
-    if let Some(have) = ledger.settlement(market)? {
-        drop(tx);
-        return bad(format!(
-            "市场 {market} 刚被结算为 {}(来源 {}),没有写入;要改结果用 resettle",
-            have.result.unwrap_or_default(),
-            have.source.unwrap_or_default()
-        ));
-    }
     ledger.settle(market, close_ts, r, &Value::Null, pnl, "operator")?;
     ledger.event(
         None,
@@ -2348,7 +2675,9 @@ fn operator_settle_on(
         &json!({"market": market, "result": r, "expiration_value": Value::Null, "pnl": pnl, "source": "operator"}),
         None,
     )?;
-    tx.commit().map_err(JournalError::from)?;
+    if let Some(tx) = tx {
+        tx.commit().map_err(JournalError::from)?;
+    }
     Ok(pnl)
 }
 
@@ -2373,6 +2702,7 @@ fn operator_resettle_on(
     if operator.trim().is_empty() || note.trim().is_empty() {
         return bad("操作者与原因都必须给".into());
     }
+    let tx = ledger.begin_immediate_nested()?;
     let Some(halt) = ledger.halt()?.filter(|h| !h.is_empty()) else {
         return bad("账本没有停机闩锁:改结算只在停机状态下可用".into());
     };
@@ -2396,6 +2726,20 @@ fn operator_resettle_on(
         .as_deref()
         .and_then(|x| x.trim().parse::<f64>().ok());
     let r = result.as_str();
+    let conflict = match settle_checks(ledger)?.get(market) {
+        Some(SettleCheck::Conflict {
+            exchange_result, ..
+        }) if via == "resettle" => Some(exchange_result.clone()),
+        _ => None,
+    };
+    if let Some(ex) = &conflict {
+        if ex != r {
+            return bad(format!(
+                "市场 {market} 登记着结算冲突(账本 {old_result},交易所 {ex}):resettle 只收交易所的结果 {ex};\
+                 核过确认账本的结果为准时用 confirm-settle"
+            ));
+        }
+    }
     let same = old_result == r && old_pnl.is_some_and(|o| (o - pnl).abs() < 1e-9);
     if same {
         return Ok(Resettled {
@@ -2413,14 +2757,6 @@ fn operator_resettle_on(
         (Some(x), true) => Value::String(x.clone()),
         _ => Value::Null,
     };
-    let tx = ledger.begin_immediate()?;
-    let now_have = ledger.settlement(market)?;
-    if now_have.as_ref().map(|x| (&x.result, &x.pnl)) != Some((&have.result, &have.pnl)) {
-        drop(tx);
-        return bad(format!(
-            "市场 {market} 的结算行刚被别处改过,没有写入;请重新查看"
-        ));
-    }
     ledger.settle(market, close_ts, r, &ev, pnl, "operator")?;
     ledger.event(
         None,
@@ -2430,7 +2766,18 @@ fn operator_resettle_on(
                 "new_result": r, "new_pnl": pnl}),
         None,
     )?;
-    tx.commit().map_err(JournalError::from)?;
+    if let Some(ex) = &conflict {
+        ledger.event(
+            None,
+            "settle_verified",
+            &json!({"market": market, "result": r, "via": "resettle", "exchange_result": ex,
+                    "operator": operator}),
+            None,
+        )?;
+    }
+    if let Some(tx) = tx {
+        tx.commit().map_err(JournalError::from)?;
+    }
     Ok(Resettled {
         old_result,
         old_pnl,
@@ -2460,6 +2807,7 @@ fn operator_correct_fill_on(
     if operator.trim().is_empty() || note.trim().is_empty() {
         return bad("操作者与说明都必须给".into());
     }
+    let tx = ledger.begin_immediate_nested()?;
     let Some(halt) = ledger.halt()?.filter(|h| !h.is_empty()) else {
         return bad("账本没有停机闩锁:改成交数只在停机状态下可用".into());
     };
@@ -2551,22 +2899,42 @@ fn operator_correct_fill_on(
                 .and_then(ManualSettle::parse)
                 .ok_or_else(|| {
                     ExecError::Operator(format!(
-                        "成交数已改;市场 {} 的结算结果 {:?} 不认识,请用 resettle 指定结果重算",
+                        "没有写入:市场 {} 的结算结果 {:?} 不认识,请先用 resettle 指定结果,再改成交数",
                         row.market, have.result
                     ))
                 })?;
             Some(
                 operator_resettle_on(ledger, &row.market, res, operator, note, "correct_fill")
                     .map_err(|e| {
-                        ExecError::Operator(format!(
-                            "成交数已改;重算结算失败({e}),请用 resettle 重算"
-                        ))
+                        ExecError::Operator(format!("没有写入:重算结算失败({e});成交数没改"))
                     })?,
             )
         }
         None => None,
     };
+    if let Some(tx) = tx {
+        tx.commit().map_err(JournalError::from)?;
+    }
     Ok(FillCorrection { status, resettled })
+}
+
+pub fn void_refunds_by_market(ledger: &Ledger) -> Result<BTreeMap<String, f64>> {
+    let void: HashSet<String> = ledger
+        .settled()?
+        .into_iter()
+        .filter(|s| s.result.as_deref() == Some("void"))
+        .map(|s| s.market)
+        .collect();
+    let mut out = BTreeMap::new();
+    if void.is_empty() {
+        return Ok(out);
+    }
+    for t in trade_cash(ledger)? {
+        if void.contains(&t.market) {
+            *out.entry(t.market.clone()).or_insert(0.0) -= t.trade;
+        }
+    }
+    Ok(out)
 }
 
 pub fn void_refunds(ledger: &Ledger) -> Result<f64> {

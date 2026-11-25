@@ -596,6 +596,7 @@ pub struct FakeMarket {
     pub polls: u32,
     pub expiration_value: String,
     pub paid: bool,
+    pub close_ts: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -633,6 +634,8 @@ pub struct ExState {
     pub books: BTreeMap<String, (i64, i64)>,
     pub payout_hold: bool,
     pub pending_payout_u: i64,
+    pub strict_markets: bool,
+    pub now_s: Option<f64>,
 }
 
 #[derive(Default)]
@@ -748,6 +751,7 @@ impl FakeExchange {
                     polls: 0,
                     expiration_value: "60000.00".into(),
                     paid: false,
+                    close_ts: None,
                 },
             )
         });
@@ -1049,6 +1053,25 @@ impl FakeExchange {
             self.with(|st| st.creates += 1);
             return full(400, err_body("invalid_parameters", "count/price"));
         };
+        let gate = self.with(|st| {
+            if !st.strict_markets {
+                return None;
+            }
+            match st.markets.get(&ticker) {
+                None => Some((404, "market_not_found", "no such market")),
+                Some(m) if m.close_ts.zip(st.now_s).is_some_and(|(c, n)| n >= c) => {
+                    Some((409, "market_closed", "market is closed"))
+                }
+                _ => None,
+            }
+        });
+        if let Some((code, c, msg)) = gate {
+            self.with(|st| {
+                st.creates += 1;
+                st.bodies.push(body.to_vec());
+            });
+            return full(code, err_body(c, msg));
+        }
         let script = self.with(|st| {
             st.creates += 1;
             st.bodies.push(body.to_vec());
@@ -1234,6 +1257,43 @@ mod exchange_tests {
         assert_eq!(px4(taker_fee_u(5000, 2400) / 5000), "0.0127");
         assert_eq!(fixed("0.4300", 10_000), Some(4300));
         assert_eq!(fixed("0.43001", 10_000), None);
+    }
+
+    #[test]
+    fn strict_markets_reject_unknown_and_closed() {
+        let ex = FakeExchange::new(100.0);
+        let body = |t: &str| {
+            json!({"ticker": t, "client_order_id": format!("c-{t}"), "side": "bid", "action": "buy",
+                   "count": "1.00", "price": "0.5000", "time_in_force": "immediate_or_cancel"})
+            .to_string()
+            .into_bytes()
+        };
+        let code = |r: ExReply| match r {
+            ExReply::Full { code, body, .. } => (code, body),
+            _ => panic!("应当是完整响应"),
+        };
+        assert_eq!(code(ex.create(&body("KX-ANY"))).0, 201);
+        ex.with(|s| s.strict_markets = true);
+        ex.add_market("KX-OPEN", "yes", 0);
+        ex.add_market("KX-SHUT", "yes", 0);
+        ex.with(|s| {
+            s.markets.get_mut("KX-SHUT").unwrap().close_ts = Some(1000.0);
+            s.markets.get_mut("KX-OPEN").unwrap().close_ts = Some(2000.0);
+            s.now_s = Some(1500.0);
+        });
+        let cash0 = ex.cash();
+        let n0 = ex.state().orders.len();
+        let (c, b) = code(ex.create(&body("KX-NONE")));
+        assert_eq!(c, 404);
+        assert!(b.contains("market_not_found"), "{b}");
+        let (c, b) = code(ex.create(&body("KX-SHUT")));
+        assert_eq!(c, 409);
+        assert!(b.contains("market_closed"), "{b}");
+        assert_eq!(ex.state().orders.len(), n0, "拒了不建单");
+        assert_eq!(ex.cash(), cash0, "拒了不扣钱");
+        assert_eq!(code(ex.create(&body("KX-OPEN"))).0, 201);
+        ex.with(|s| s.now_s = Some(2000.0));
+        assert_eq!(code(ex.create(&body("KX-OPEN"))).0, 409);
     }
 
     #[test]
