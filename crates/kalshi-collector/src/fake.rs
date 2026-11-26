@@ -699,7 +699,7 @@ fn taker_fee_u(c: i64, bp: i64) -> i64 {
 pub const DEMO_SHARD_REJECT_BODY: &str = r#"{"error":{"code":"insufficient_shard_balance","message":"insufficient shard balance","details":"This account has no balance on the exchange index (shard) this market trades on. API orders are not funded automatically: transfer funds to that exchange index with POST /portfolio/intra_exchange_instance_transfer, then retry. To trade from a subaccount, fund the exchange index first, then move funds to the subaccount with POST /portfolio/subaccounts/transfer and exchange_index. See https://docs.kalshi.com/getting_started/exchange_sharding#balance-management"}}"#;
 
 fn err_body(code: &str, msg: &str) -> String {
-    json!({"code": code, "message": msg, "details": ""}).to_string()
+    json!({"error": {"code": code, "message": msg}}).to_string()
 }
 
 fn auth_ok(
@@ -1049,10 +1049,7 @@ impl FakeExchange {
                     let reduced = o.remaining_c;
                     o.remaining_c = 0;
                     o.status = "canceled".into();
-                    Some(
-                        json!({"order_id": o.order_id, "client_order_id": o.client_order_id,
-                                "reduced_by": cnt(reduced), "ts_ms": 0}),
-                    )
+                    Some(json!({"order_id": o.order_id, "reduced_by": cnt(reduced), "ts_ms": 0}))
                 });
                 match r {
                     Some(v) => full(200, v.to_string()),
