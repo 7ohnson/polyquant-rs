@@ -255,6 +255,34 @@ pub fn settle_unverified_overdue(ledger: &Ledger, now: f64) -> Result<BTreeMap<S
         .collect())
 }
 
+pub fn settle_verify_tried(ledger: &Ledger, market: &str) -> Result<bool> {
+    let mut st = ledger
+        .conn()
+        .prepare(
+            "SELECT kind, data FROM events WHERE kind IN ('operator_settle','operator_resettle','settle_verify_tried') ORDER BY seq",
+        )
+        .map_err(JournalError::from)?;
+    let rows: Vec<(String, String)> = st
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(JournalError::from)?
+        .collect::<std::result::Result<_, _>>()
+        .map_err(JournalError::from)?;
+    let mut tried = false;
+    for (kind, data) in rows {
+        let d = kalshi_journal::py_json_loads(&data).unwrap_or(Value::Null);
+        if d.get("market").and_then(Value::as_str) != Some(market) {
+            continue;
+        }
+        match kind.as_str() {
+            "settle_verify_tried" => tried = true,
+            "operator_resettle" if d.get("via").and_then(Value::as_str) == Some("correct_fill") => {
+            }
+            _ => tried = false,
+        }
+    }
+    Ok(tried)
+}
+
 pub fn settle_verified_at(ledger: &Ledger) -> Result<BTreeMap<String, f64>> {
     let mut st = ledger
         .conn()
@@ -581,6 +609,7 @@ pub struct Executor {
     counters: Counters,
     recovered: bool,
     offline: BTreeMap<String, OfflineChk>,
+    verify_tried: HashSet<(String, u64)>,
 }
 
 impl Executor {
@@ -612,6 +641,7 @@ impl Executor {
             counters: Counters::default(),
             recovered: false,
             offline: BTreeMap::new(),
+            verify_tried: HashSet::new(),
         })
     }
 
@@ -1980,9 +2010,11 @@ impl Executor {
         let now = self.clock.wall();
         let checks = settle_checks(&self.ledger)?;
         let mut verify: HashSet<String> = HashSet::new();
+        let mut verify_since: HashMap<String, f64> = HashMap::new();
         for (m, c) in &checks {
-            if let SettleCheck::Verify { .. } = c {
+            if let SettleCheck::Verify { since, .. } = c {
                 verify.insert(m.clone());
+                verify_since.insert(m.clone(), *since);
                 self.settled_local.remove(m);
                 self.settled_zero.remove(m);
                 if !self.markets.contains_key(m) {
@@ -2066,13 +2098,25 @@ impl Executor {
                     break;
                 }
                 Err(CallError::Deferred(_)) => break,
-                Err(_) => {
+                Err(err) => {
                     self.counters.settle_errors += 1;
+                    if let Some(since) = verify_since.get(&m).copied() {
+                        self.note_verify_tried(
+                            &m,
+                            since,
+                            json!({"error": trunc(&err.to_string(), 200)}),
+                        )?;
+                    }
                     continue;
                 }
             };
             let result = r.get("result").and_then(Value::as_str).unwrap_or("");
             let ev = r.get("expiration_value").cloned().unwrap_or(Value::Null);
+            if result.trim().is_empty() {
+                if let Some(since) = verify_since.get(&m).copied() {
+                    self.note_verify_tried(&m, since, json!({"result": result}))?;
+                }
+            }
             if result == "yes" || result == "no" {
                 if let Some(s) = self.settle_market(&m, close_ts, result, &ev)? {
                     out.push(s);
@@ -2088,6 +2132,25 @@ impl Executor {
             }
         }
         Ok(out)
+    }
+
+    fn note_verify_tried(&mut self, market: &str, since: f64, detail: Value) -> Result<()> {
+        let key = (market.to_string(), since.to_bits());
+        if self.verify_tried.contains(&key) {
+            return Ok(());
+        }
+        if !settle_verify_tried(&self.ledger, market)? {
+            let mut d = json!({"market": market, "since": since,
+                               "note": "kplive 向交易所核了人工结算的结果,交易所还没给出结论;之后照样接着核"});
+            if let (Some(o), Some(x)) = (d.as_object_mut(), detail.as_object()) {
+                for (k, v) in x {
+                    o.insert(k.clone(), v.clone());
+                }
+            }
+            self.event(None, "settle_verify_tried", d)?;
+        }
+        self.verify_tried.insert(key);
+        Ok(())
     }
 
     fn check_existing_settlement(
@@ -3068,22 +3131,35 @@ impl OperatorDesk {
             } => ("conflict", json!(exchange_result)),
         };
         let mut skipped = false;
+        let mut tried: Option<bool> = None;
         if let SettleCheck::Verify { since, .. } = &state {
             let now = l.now();
             let overdue = now.is_finite() && now - since > SETTLE_VERIFY_MAX_S;
-            if !overdue {
+            let t = settle_verify_tried(l, market)?;
+            tried = Some(t);
+            let why = match (overdue, t) {
+                (false, _) => Some(format!(
+                    "市场 {market} 人工结算后还在待核(起于 {since},未满 {SETTLE_VERIFY_MAX_S} 秒):kplive 在向交易所核\
+                     (核到相同自动了结;kplive 没在跑就先起它)。超时后 kplive 拉 {SETTLE_UNVERIFIED_HALT},那时再确认"
+                )),
+                (true, false) => Some(format!(
+                    "市场 {market} 人工结算后待核已超过 {SETTLE_VERIFY_MAX_S} 秒(起于 {since}),但 kplive 这期间一次也没向交易所核过\
+                     (多半没在跑):先起 kplive 让它核(核到相同自动了结;核不出结论会记 settle_verify_tried,之后再确认)"
+                )),
+                (true, true) => None,
+            };
+            if let Some(why) = why {
                 if !skip {
                     return bad(format!(
-                        "市场 {market} 人工结算后还在待核(起于 {since},未满 {SETTLE_VERIFY_MAX_S} 秒):kplive 在向交易所核\
-                         (核到相同自动了结;kplive 没在跑就先起它)。超时后 kplive 拉 {SETTLE_UNVERIFIED_HALT},那时再确认;\
-                         确实要跳过 kplive 的核实,另加 --skip-kplive-verify-dangerous(会写醒目事件 operator_skip_kplive_verify)"
+                        "{why};确实要跳过 kplive 的核实,另加 --skip-kplive-verify-dangerous(会写醒目事件 operator_skip_kplive_verify)"
                     ));
                 }
                 l.event(
                     None,
                     "operator_skip_kplive_verify",
                     &json!({"command": "confirm-settle", "market": market, "operator": operator, "note": note,
-                            "since": since, "ledger_result": ledger_result, "exchange_result_seen": seen,
+                            "since": since, "overdue": overdue, "kplive_verify_tried": t,
+                            "ledger_result": ledger_result, "exchange_result_seen": seen,
                             "warning": "操作员跳过了 kplive 对人工结算结果的交易所核实:结果只有操作员的说法"}),
                     None,
                 )?;
@@ -3104,7 +3180,8 @@ impl OperatorDesk {
             "operator_confirm_settle",
             &json!({"market": market, "operator": operator, "note": note, "halt": halt, "offline": offline,
                     "state": st, "ledger_result": ledger_result, "exchange_result": ex,
-                    "exchange_result_seen": seen, "skipped_kplive_verify": skipped}),
+                    "exchange_result_seen": seen, "skipped_kplive_verify": skipped,
+                    "kplive_verify_tried": tried}),
             None,
         )?;
         tx.commit().map_err(JournalError::from)?;

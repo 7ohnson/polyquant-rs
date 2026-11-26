@@ -23,7 +23,8 @@ pub use exec::{
 };
 pub use exec::{latch_offline_edit, OFFLINE_EDIT_HALT};
 pub use exec::{
-    settle_unverified_overdue, OFFLINE_UNVERIFIED, SETTLE_UNVERIFIED_HALT, SETTLE_VERIFY_MAX_S,
+    settle_unverified_overdue, settle_verify_tried, OFFLINE_UNVERIFIED, SETTLE_UNVERIFIED_HALT,
+    SETTLE_VERIFY_MAX_S,
 };
 pub use exec::{void_refunds, FillCorrection, ManualSettle, Resettled, OPERATOR_FILL_EVENTS};
 pub use parse::{Ack, Balance, ExOrderStatus, OrderView};

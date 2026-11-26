@@ -97,7 +97,7 @@ async fn r4_b1_exchange_void_differs_is_conflict() {
 #[tokio::test]
 async fn r4_b1_confirm_settle_without_halt() {
     let h = H::new(1000.0, "ov4-b1-nohalt").await;
-    let e = bought_and_closed(&h, "c1", 0.5, "yes", 1_000_000).await;
+    let mut e = bought_and_closed(&h, "c1", 0.5, "yes", 1_000_000).await;
     e.ledger().set_halt("test").unwrap();
     desk(&h)
         .settle_manual(MK, ManualSettle::Yes, "op", "交易所迟迟不结")
@@ -112,6 +112,8 @@ async fn r4_b1_confirm_settle_without_halt() {
         "{err}"
     );
     h.clock.advance(SETTLE_VERIFY_MAX_S + 1.0);
+    polls(&mut e, &h, 1).await;
+    e.ledger().clear_halt().unwrap();
     let st = desk(&h)
         .confirm_settle(MK, "yes", "op", "交易所页面核到 yes")
         .unwrap();
