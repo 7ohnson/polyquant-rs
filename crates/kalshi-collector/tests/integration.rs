@@ -306,3 +306,172 @@ async fn stale_connection_reconnects() {
     );
     std::fs::remove_dir_all(&d).ok();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ladder_mode_end_to_end() {
+    use kalshi_collector::ladder::LadderCfg;
+    use serde_json::json;
+    let now = kalshi_collector::clock::wall_s();
+    let close = (now + 240.0).floor();
+    let iso = |t: f64| {
+        kalshi_core::parse::utc(t)
+            .format("%Y-%m-%dT%H:%M:%SZ")
+            .to_string()
+    };
+    let ev = "KXBTCD-26NOV2600";
+    let mut mids = vec![1.0; 8];
+    mids.extend([0.9, 0.6, 0.3, 0.05]);
+    mids.extend(vec![0.0; 8]);
+    let mut rows: Vec<Value> = mids
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let (b, a) = if *m >= 0.995 {
+                ("0.9900", "1.0000")
+            } else if *m <= 0.005 {
+                ("0.0000", "0.0100")
+            } else {
+                ("", "")
+            };
+            let (b, a) = if b.is_empty() {
+                (format!("{:.4}", m - 0.01), format!("{:.4}", m + 0.01))
+            } else {
+                (b.to_string(), a.to_string())
+            };
+            json!({"ticker": format!("{ev}-T{}.99", 60000 + 100 * i), "event_ticker": ev, "status": "active",
+                   "strike_type": "greater", "floor_strike": 60000.99 + 100.0 * i as f64 - 1.0,
+                   "open_time": iso(close - 3600.0), "close_time": iso(close),
+                   "yes_bid": null, "yes_ask": null, "yes_bid_dollars": b, "yes_ask_dollars": a})
+        })
+        .collect();
+    rows.push(json!({"ticker": "KXBTCD-26NOV2600-B60450", "event_ticker": ev, "status": "active", "strike_type": "between",
+        "floor_strike": 60400.0, "open_time": iso(close - 3600.0), "close_time": iso(close),
+        "yes_bid_dollars": "0.4000", "yes_ask_dollars": "0.4200"}));
+    rows.push(json!({"ticker": "KXBTCD-26NOV2717-T60999.99", "event_ticker": "KXBTCD-26NOV2717", "status": "active",
+        "strike_type": "greater", "floor_strike": 60999.99, "open_time": iso(now - 6.0 * 86400.0),
+        "close_time": iso(now + 2.0 * 86400.0), "yes_bid_dollars": "0.4000", "yes_ask_dollars": "0.4200"}));
+    let fake = start(
+        FakeCfg {
+            markets: vec![],
+            close_ts: close,
+            delta_rate: 300.0,
+            rest_rows: rows,
+            ..FakeCfg::default()
+        },
+        0,
+        0,
+    )
+    .await
+    .unwrap();
+    let root = tmpdir("ladder");
+    let d = root.join("kalshi-hourly");
+    let rest = Rest::new(&fake.rest_base(), None)
+        .unwrap()
+        .with_min_interval(Duration::from_millis(5));
+    let lc = LadderCfg {
+        series: vec![("KXBTCD".into(), "BTC".into())],
+        self_prune_days: 3,
+        ..LadderCfg::default()
+    };
+    kalshi_collector::ladder::prepare_dir(&d, &lc.series, now).unwrap();
+    assert!(d.join(kalshi_collector::ladder::MARKER).is_file());
+    let old = d.join("2020-01-01");
+    std::fs::create_dir_all(&old).unwrap();
+    let o = Opts {
+        series: vec!["KXBTCD".into()],
+        max_markets: 64,
+        index_ids: vec!["BRTI".into()],
+        orderbook_trem_max_s: Some(900.0),
+        raw_trem_max_s: 900.0,
+        ladder: Some(lc),
+        ..opts(&d, 30.0)
+    };
+    let c = Collector::new(o, "demo");
+    run(
+        c,
+        cfg(fake.ws_url(), fixture_signer(false), Some(rest)),
+        tokio::time::sleep(Duration::from_millis(3500)),
+    )
+    .await
+    .unwrap();
+
+    let want: Vec<String> = (5..=14)
+        .map(|i| format!("{ev}-T{}.99", 60000 + 100 * i))
+        .collect();
+    let health: Value =
+        serde_json::from_str(&std::fs::read_to_string(d.join("health.json")).unwrap()).unwrap();
+    assert_eq!(health["mode"], "ladder", "{health}");
+    let subscribed: Vec<String> = health["subscribed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(subscribed, want, "{health}");
+    assert_eq!(health["orderbook_subscribed"].as_array().unwrap().len(), 10);
+    let lad = &health["ladder"]["series"]["KXBTCD"];
+    assert_eq!(lad["event"], ev);
+    assert_eq!(lad["n_selected"], 10);
+    assert_eq!(lad["n_rows"], 22);
+    assert_eq!(lad["strike_lo"], 60499.99);
+    assert_eq!(lad["strike_hi"], 61399.99);
+    assert!(lad["poll_age_s"].as_f64().unwrap() < 10.0);
+    assert!(health["ladder"]["pruned_last"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|x| x == "2020-01-01"));
+    assert!(!old.exists());
+    assert_eq!(health["index_ids"], json!(["BRTI"]));
+    assert!(fake.stats.ob_subscribes.load(Ordering::Relaxed) >= 1);
+
+    let all = files(&d);
+    assert!(all.iter().all(|p| p.starts_with(&d)));
+    let raw: Vec<Value> = all
+        .iter()
+        .filter(|p| {
+            p.to_string_lossy().ends_with(".jsonl.gz")
+                && !p
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("snap_")
+        })
+        .flat_map(|p| read_gz(p))
+        .collect();
+    let tick: std::collections::BTreeSet<String> = raw
+        .iter()
+        .filter(|r| r["channel"] == "orderbook_delta")
+        .filter_map(|r| r["ticker"].as_str().map(String::from))
+        .collect();
+    assert!(
+        !tick.is_empty() && tick.iter().all(|t| want.contains(t)),
+        "{tick:?}"
+    );
+    assert!(raw
+        .iter()
+        .any(|r| r["channel"] == "cfbenchmarks_value_5hz" && r["ticker"] == "BRTI"));
+    let snaps: Vec<Value> = all
+        .iter()
+        .filter(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("snap_")
+        })
+        .flat_map(|p| read_gz(p))
+        .collect();
+    assert!(!snaps.is_empty());
+    assert!(snaps
+        .iter()
+        .all(|r| want.contains(&r["ticker"].as_str().unwrap().to_string()) && r["coin"] == "BTC"));
+    assert!(snaps
+        .iter()
+        .any(|r| r["book_valid"] == true && r["index_px"].is_f64() && r["strike"] == 60499.99));
+    assert!(!all.iter().any(|p| p
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .starts_with("settled_")));
+    std::fs::remove_dir_all(&root).ok();
+}

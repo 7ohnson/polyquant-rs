@@ -67,8 +67,17 @@ pub async fn run(mut c: Collector, cfg: RunCfg, stop: impl Future<Output = ()>) 
     tokio::pin!(stop);
     let (tx, mut rx) = mpsc::channel::<RestUpdate>(4);
     let mut rest_alive = cfg.rest.is_some();
-    let rest_task = cfg.rest.clone().map(|r| {
-        tokio::spawn(rest_loop(
+    let ladder = c.o.ladder.clone().zip(c.ladder_status.clone());
+    let rest_task = cfg.rest.clone().map(|r| match ladder {
+        Some((lc, st)) => tokio::spawn(crate::ladder::ladder_loop(
+            r,
+            lc,
+            c.dir().to_path_buf(),
+            tx.clone(),
+            c.rest_errors.clone(),
+            st,
+        )),
+        None => tokio::spawn(rest_loop(
             r,
             c.o.series.clone(),
             c.dir().to_path_buf(),
@@ -76,7 +85,7 @@ pub async fn run(mut c: Collector, cfg: RunCfg, stop: impl Future<Output = ()>) 
             c.rest_errors.clone(),
             c.o.rest_interval_s,
             c.o.linger_s,
-        ))
+        )),
     });
     drop(tx);
     let mut backoff = cfg.backoff.clone();

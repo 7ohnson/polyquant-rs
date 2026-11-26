@@ -42,6 +42,7 @@ pub struct Opts {
     pub index_channels: Vec<String>,
     pub index_ids: Vec<String>,
     pub gzip_level: u32,
+    pub ladder: Option<crate::ladder::LadderCfg>,
 }
 
 impl Default for Opts {
@@ -69,6 +70,7 @@ impl Default for Opts {
             index_channels: INDEX_CHANNELS.iter().map(|s| s.to_string()).collect(),
             index_ids: vec!["BRTI".into(), "ETHUSD_RTI".into()],
             gzip_level: 6,
+            ladder: None,
         }
     }
 }
@@ -170,6 +172,10 @@ pub struct Health {
     pub discovery_empty_s: Option<f64>,
     pub discovery_events: u64,
     pub discovery_paths: BTreeMap<String, u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ladder: Option<Value>,
 }
 
 pub const DISCOVERY_STALL_S: f64 = 120.0;
@@ -283,6 +289,8 @@ pub struct Collector {
     pub discovery_stalled: bool,
     pub discovery_event_at: f64,
     pub discovery_events: u64,
+    pub ladder_groups: BTreeMap<String, String>,
+    pub ladder_status: Option<std::sync::Arc<std::sync::Mutex<crate::ladder::LadderStatus>>>,
 }
 
 impl Collector {
@@ -307,7 +315,17 @@ impl Collector {
             86400.0,
             Box::new(move |t| d2.join(utc(t).format("snap_%Y-%m-%d.jsonl.gz").to_string())),
         );
+        let ladder_groups: BTreeMap<String, String> = o
+            .ladder
+            .as_ref()
+            .map(|l| l.series.iter().cloned().collect())
+            .unwrap_or_default();
+        let ladder_status = o.ladder.as_ref().map(|l| {
+            std::sync::Arc::new(std::sync::Mutex::new(crate::ladder::LadderStatus::new(l)))
+        });
         Collector {
+            ladder_groups,
+            ladder_status,
             subs: SubscriptionSet::new(o.linger_s, o.max_markets),
             o,
             env: env.to_string(),
@@ -687,8 +705,23 @@ impl Collector {
         self.o.raw_budget_major_mb.is_some() || self.o.raw_budget_alt_mb.is_some()
     }
 
+    fn group_of(&self, ticker: Option<&str>) -> &'static str {
+        let Some(t) = ticker else { return "ALT" };
+        if !self.ladder_groups.is_empty() {
+            let series = t.split('-').next().unwrap_or("");
+            if let Some(c) = self.ladder_groups.get(series) {
+                return match c.as_str() {
+                    "BTC" => "BTC",
+                    "ETH" => "ETH",
+                    _ => "ALT",
+                };
+            }
+        }
+        raw_group(t)
+    }
+
     fn budget_drop(&mut self, ticker: Option<&str>) -> bool {
-        let g = ticker.map(raw_group).unwrap_or("ALT");
+        let g = self.group_of(ticker);
         if self.raw_suppressed || self.raw_group_suppressed.contains(g) {
             self.raw_dropped_budget += 1;
             if self.group_budgets() {
@@ -701,7 +734,7 @@ impl Collector {
 
     fn account_raw(&mut self, ticker: Option<&str>, n: usize) {
         if self.group_budgets() {
-            let g = ticker.map(raw_group).unwrap_or("ALT");
+            let g = self.group_of(ticker);
             *self.raw_group_bytes.entry(g.to_string()).or_default() += n as u64;
         }
     }
@@ -1205,6 +1238,11 @@ impl Collector {
             discovery_empty_s: self.discovery_empty_since.map(|t| py_round_n(now - t, 1)),
             discovery_events: self.discovery_events,
             discovery_paths: self.discovery_paths.clone(),
+            mode: self.ladder_status.as_ref().map(|_| "ladder"),
+            ladder: self
+                .ladder_status
+                .as_ref()
+                .and_then(|s| s.lock().ok().map(|s| s.to_value(now))),
         };
         self.lat_ms.clear();
         self.lat_src_ms.clear();

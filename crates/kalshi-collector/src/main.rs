@@ -1,6 +1,8 @@
 use anyhow::{bail, Result};
-use clap::Parser;
+use clap::parser::ValueSource;
+use clap::{CommandFactory, FromArgMatches, Parser};
 use kalshi_collector::collector::{Collector, Opts};
+use kalshi_collector::ladder::{check_cli, prepare_dir, CliIn, LadderCfg};
 use kalshi_collector::run::{run, RunCfg};
 use kalshi_core::backoff::Backoff;
 use kalshi_core::creds::load_credentials;
@@ -46,6 +48,22 @@ struct Args {
     ws_url: Option<String>,
     #[arg(long, hide = true, default_value_t = 60.0)]
     health_interval: f64,
+    #[arg(long)]
+    ladder_series: Option<String>,
+    #[arg(long)]
+    max_markets: Option<usize>,
+    #[arg(long, default_value_t = 30.0)]
+    ladder_poll_secs: f64,
+    #[arg(long, default_value_t = 0.02)]
+    ladder_lo: f64,
+    #[arg(long, default_value_t = 0.98)]
+    ladder_hi: f64,
+    #[arg(long, default_value_t = 3)]
+    ladder_pad: usize,
+    #[arg(long, default_value_t = 40)]
+    ladder_max_per_event: usize,
+    #[arg(long)]
+    self_prune_days: Option<u32>,
 }
 
 fn main() {
@@ -56,7 +74,22 @@ fn main() {
 }
 
 fn real_main() -> Result<()> {
-    let a = Args::parse();
+    let m = Args::command().get_matches();
+    let a = Args::from_arg_matches(&m).unwrap_or_else(|e| e.exit());
+    let coins_explicit = m.value_source("coins") == Some(ValueSource::CommandLine);
+    let data_dir_explicit = m.value_source("data_dir") == Some(ValueSource::CommandLine);
+    let ladder = check_cli(&CliIn {
+        ladder_series: a.ladder_series.as_deref(),
+        coins_explicit,
+        data_dir: data_dir_explicit.then_some(a.data_dir.as_path()),
+        self_prune_days: a.self_prune_days,
+        max_markets: a.max_markets,
+        poll_s: a.ladder_poll_secs,
+        lo: a.ladder_lo,
+        hi: a.ladder_hi,
+        pad: a.ladder_pad,
+        max_per_event: a.ladder_max_per_event,
+    })?;
     let filter = tracing_subscriber::EnvFilter::try_new(a.log_level.to_lowercase())
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
     tracing_subscriber::fmt()
@@ -125,6 +158,41 @@ fn real_main() -> Result<()> {
         health_interval_s: a.health_interval,
         gzip_level: a.gzip_level.min(9),
         ..Opts::default()
+    };
+    let opts = match ladder {
+        None => opts,
+        Some(ls) => {
+            let mut index_ids: Vec<String> = Vec::new();
+            for (_, c) in &ls {
+                let i = kalshi_core::index_of_coin(c)
+                    .expect("check_cli 已校验")
+                    .to_string();
+                if !index_ids.contains(&i) {
+                    index_ids.push(i);
+                }
+            }
+            prepare_dir(&a.data_dir, &ls, kalshi_collector::clock::wall_s())?;
+            let max_total = a.max_markets.unwrap_or(96);
+            let lc = LadderCfg {
+                series: ls.clone(),
+                poll_s: a.ladder_poll_secs,
+                lo: a.ladder_lo,
+                hi: a.ladder_hi,
+                pad: a.ladder_pad,
+                max_per_event: a.ladder_max_per_event,
+                max_total,
+                linger_s: opts.linger_s,
+                self_prune_days: a.self_prune_days.unwrap_or(0),
+            };
+            tracing::info!("阶梯模式:{lc:?}");
+            Opts {
+                series: ls.iter().map(|(s, _)| s.clone()).collect(),
+                max_markets: max_total.saturating_mul(2),
+                index_ids,
+                ladder: Some(lc),
+                ..opts
+            }
+        }
     };
     let signer = Arc::new(creds.signer);
     let rest = Rest::new(&rest_base, Some((creds.key_id.clone(), signer.clone())))?;
