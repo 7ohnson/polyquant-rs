@@ -668,3 +668,24 @@ async fn duplicate_protection_relies_on_ledger_when_exchange_accepts() {
     assert!(matches!(o, SubmitOutcome::Acked { .. }), "{o:?}");
     assert_eq!(h.ex.state().orders.len(), 2, "交易所收了第二张");
 }
+
+#[tokio::test]
+async fn fee_from_fills_when_reconcile_gives_up() {
+    let h = H::new(1000.0, "feefills").await;
+    let mut e = h.ready().await;
+    h.ex.with(|s| s.read_delay = 100);
+    e.submit(req("f1", MK, Side::Down, Action::Buy, PyNum::Int(50), 0.76))
+        .await
+        .unwrap();
+    let ack_fee: f64 = row(&e, "f1").fee.as_deref().unwrap().parse().unwrap();
+    assert!((ack_fee - 0.635).abs() < 1e-9, "回执平均费 × 张数 = {ack_fee}");
+    for _ in 0..30 {
+        h.clock.advance(1.0);
+        e.tick().await.unwrap();
+    }
+    let k = kinds(&e, "f1");
+    assert!(k.contains(&"reconcile_gave_up".to_string()), "{k:?}");
+    assert!(k.contains(&"fee_from_fills".to_string()), "{k:?}");
+    assert_eq!(row(&e, "f1").fee.as_deref(), Some("0.638400"), "逐笔实收,不是平均费");
+    assert_eq!(data(&e, "f1", "fee_from_fills")["fills"], 1);
+}

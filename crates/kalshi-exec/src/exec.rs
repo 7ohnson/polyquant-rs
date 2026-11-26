@@ -1421,24 +1421,25 @@ impl Executor {
         let pace = self.bg_pace();
         match self.api.get_order_w(&rc.oid, pace).await {
             Err(CallError::Deferred(_)) | Err(CallError::RateLimited(_)) => Ok(Step::Deferred),
-            Err(e) => self.reconcile_err(rc, &e.to_string()),
+            Err(e) => self.reconcile_err(rc, &e.to_string()).await,
             Ok(v) => {
                 let o = match v.get("order") {
                     Some(o) if o.is_object() => o.clone(),
                     _ => {
                         return self
-                            .reconcile_err(rc, "BadResponse: 查单响应不是 {\"order\": {…}}");
+                            .reconcile_err(rc, "BadResponse: 查单响应不是 {\"order\": {…}}")
+                            .await;
                     }
                 };
                 match self.apply_reconcile(&rc.intent, &o)? {
                     Ok(()) => Ok(Step::Done),
-                    Err(m) => self.reconcile_err(rc, &format!("BadResponse: {m}")),
+                    Err(m) => self.reconcile_err(rc, &format!("BadResponse: {m}")).await,
                 }
             }
         }
     }
 
-    fn reconcile_err(&mut self, rc: &Rec, error: &str) -> Result<Step> {
+    async fn reconcile_err(&mut self, rc: &Rec, error: &str) -> Result<Step> {
         let attempt = rc.tried + 1;
         self.event(
             Some(&rc.intent),
@@ -1460,9 +1461,91 @@ impl Executor {
                     "reconcile_gave_up",
                     json!({"order_id": rc.oid, "attempts": attempt}),
                 )?;
+                self.fee_from_fills(&rc.intent, &rc.oid).await?;
             }
         }
         Ok(Step::Pending)
+    }
+
+    async fn fee_from_fills(&mut self, intent: &str, oid: &str) -> Result<()> {
+        let Some(row) = self.row(intent)? else { return Ok(()) };
+        let m = row.matched_f64().unwrap_or(f64::NAN);
+        if m.is_nan() || m <= 0.0 {
+            return Ok(());
+        }
+        let ticker = row.market.clone();
+        let max = self.cfg.list_max_pages.max(1);
+        let (mut cnt, mut fee, mut n) = (0.0f64, 0.0f64, 0usize);
+        let mut cursor: Option<String> = None;
+        let mut err: Option<String> = None;
+        for page in 0.. {
+            if page >= max {
+                err = Some(format!("逐笔成交翻了 {max} 页仍未翻完"));
+                break;
+            }
+            match self.api.list_fills(&ticker, cursor.as_deref()).await {
+                Err(e) => {
+                    err = Some(e.to_string());
+                    break;
+                }
+                Ok((items, next)) => {
+                    for f in items.iter().filter(|f| match f.get("order_id") {
+                        Some(Value::String(x)) => x == oid,
+                        Some(Value::Number(x)) => x.to_string() == oid,
+                        _ => false,
+                    }) {
+                        let c = num_strict(f, "count_fp").or_else(|_| num_strict(f, "count"));
+                        let fc = num_strict(f, "fee_cost");
+                        match (c, fc) {
+                            (Ok(c), Ok(fc)) if c >= 0.0 && fc >= 0.0 => {
+                                cnt += c;
+                                fee += fc;
+                                n += 1;
+                            }
+                            (c, fc) => {
+                                err = Some(format!("逐笔成交缺张数或实收费:{:?} / {:?}", c.err(), fc.err()));
+                            }
+                        }
+                    }
+                    if err.is_some() {
+                        break;
+                    }
+                    match next {
+                        Some(c) => cursor = Some(c),
+                        None => break,
+                    }
+                }
+            }
+        }
+        if let Some(e) = err {
+            return self.event(
+                Some(intent),
+                "fee_fills_failed",
+                json!({"order_id": oid, "error": trunc(&e, 200), "fee_kept": row.fee, "fee_source": "ack_average"}),
+            );
+        }
+        if (cnt - m).abs() > 1e-6 {
+            return self.event(
+                Some(intent),
+                "fee_fills_mismatch",
+                json!({"order_id": oid, "fills": n, "fills_count": cnt, "ledger_matched": m, "fee_kept": row.fee}),
+            );
+        }
+        let text = format!("{:.6}", py_round_n(fee, 6));
+        let v: f64 = text.parse().unwrap_or(f64::NAN);
+        match self.ledger.correct_fee(intent, &text, v) {
+            Ok(_) => self.event(
+                Some(intent),
+                "fee_from_fills",
+                json!({"order_id": oid, "fills": n, "fee": text, "prev_fee": row.fee}),
+            ),
+            Err(JournalError::BadInput(e)) => self.event(
+                Some(intent),
+                "fee_fills_failed",
+                json!({"order_id": oid, "error": trunc(&e, 200), "fee_kept": row.fee, "fee_source": "ack_average"}),
+            ),
+            Err(e) => Err(e.into()),
+        }
     }
 
     fn apply_reconcile(
