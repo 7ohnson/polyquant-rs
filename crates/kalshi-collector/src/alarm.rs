@@ -15,13 +15,19 @@ pub struct AlarmCfg {
     pub recover_s: f64,
 }
 
+pub fn min_samples_for(window_s: f64, health_interval_s: f64) -> usize {
+    ((window_s / health_interval_s.max(0.001)) / 2.0)
+        .ceil()
+        .max(1.0) as usize
+}
+
 impl Default for AlarmCfg {
     fn default() -> Self {
         Self {
             name: "采集程序".into(),
             window_s: 3600.0,
             loss_ratio: 0.10,
-            min_samples: 30,
+            min_samples: min_samples_for(3600.0, 60.0),
             silence_s: 180.0,
             write_fail_n: 3,
             remind_s: 7200.0,
@@ -68,9 +74,10 @@ pub struct Alarm {
     window: VecDeque<(f64, BTreeMap<String, bool>)>,
     states: BTreeMap<String, KeyState>,
     write_fails: u32,
-    pub sent: Vec<String>,
+    pub sent: VecDeque<String>,
 }
 
+const SENT_CAP: usize = 32;
 const SEQ_KEY: &str = "断号";
 const STOP_KEY: &str = "停录";
 const DISK_KEY: &str = "写盘";
@@ -106,7 +113,7 @@ impl Alarm {
             window: VecDeque::new(),
             states: BTreeMap::new(),
             write_fails: 0,
-            sent: Vec::new(),
+            sent: VecDeque::new(),
         }
     }
 
@@ -121,7 +128,10 @@ impl Alarm {
             },
             text.replace('\n', " | ")
         );
-        self.sent.push(text);
+        if self.sent.len() >= SENT_CAP {
+            self.sent.pop_front();
+        }
+        self.sent.push_back(text);
     }
 
     pub fn observe(&mut self, inp: Input) {
@@ -569,6 +579,20 @@ mod tests {
         }
         assert_eq!(v.lock().unwrap().len(), 2);
         assert_eq!(a.sent.len(), 2);
+    }
+
+    #[test]
+    fn min_samples_scale_with_window_and_sent_is_bounded() {
+        assert_eq!(min_samples_for(3600.0, 60.0), 30);
+        assert_eq!(min_samples_for(600.0, 60.0), 5);
+        assert_eq!(min_samples_for(7200.0, 60.0), 60);
+        assert_eq!(min_samples_for(10.0, 60.0), 1);
+        let (mut a, _) = mk(false);
+        for i in 0..100 {
+            a.emit(format!("x{i}\n需要你做：无"));
+        }
+        assert_eq!(a.sent.len(), SENT_CAP);
+        assert!(a.sent.back().unwrap().starts_with("x99"));
     }
 
     #[test]

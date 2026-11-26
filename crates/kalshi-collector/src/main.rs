@@ -138,6 +138,10 @@ fn real_main() -> Result<()> {
         silence_s: a.alarm_silence_secs,
         remind_s: a.alarm_remind_mins * 60.0,
         recover_s: a.alarm_recover_mins * 60.0,
+        min_samples: kalshi_collector::alarm::min_samples_for(
+            a.alarm_window_mins * 60.0,
+            a.health_interval,
+        ),
         ..Default::default()
     });
     let alarm_env = a.alarm_notify_env.clone();
@@ -256,7 +260,15 @@ fn real_main() -> Result<()> {
         let mut c = Collector::new(opts, &env);
         if let Some(ac) = alarm_cfg {
             let n: Box<dyn kalshi_collector::alarm::Notify> = match alarm_env {
-                Some(p) => Box::new(kalshi_collector::alarm::FeishuNotifier::spawn(p)),
+                Some(p) => {
+                    match kalshi_collector::alarm::load_feishu(&p) {
+                        Ok(_) => tracing::info!("采集报警:飞书配置可读"),
+                        Err(e) => tracing::error!(
+                            "采集报警:飞书配置不可用,报警只会记日志直到修好(录制不受影响):{e}"
+                        ),
+                    }
+                    Box::new(kalshi_collector::alarm::FeishuNotifier::spawn(p))
+                }
                 None => Box::new(kalshi_collector::alarm::LogOnly),
             };
             tracing::info!("采集报警:{ac:?}");
