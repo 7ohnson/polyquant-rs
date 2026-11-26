@@ -1,6 +1,7 @@
 use crate::sign::Signer;
 use anyhow::{bail, Context, Result};
 use std::collections::HashMap;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -46,6 +47,12 @@ pub fn expand_user(p: &str) -> PathBuf {
     PathBuf::from(p)
 }
 
+#[cfg(not(unix))]
+pub fn check_mode(_p: &Path) -> Result<()> {
+    Ok(())
+}
+
+#[cfg(unix)]
 pub fn check_mode(p: &Path) -> Result<()> {
     let mode = std::fs::metadata(p)
         .with_context(|| format!("无法读取 {}", p.display()))?
@@ -145,37 +152,6 @@ pub fn load_credentials(
         .map(str::to_string)
         .or_else(|| cfg.get("KALSHI_ENV").filter(|v| !v.is_empty()).cloned())
         .unwrap_or_else(|| "prod".into());
-    if crate::hosts(&env).is_none() {
-        bail!("[配置错] KALSHI_ENV={env}");
-    }
-    let signer = load_signer(&expand_user(&key_path))?;
-    Ok(Credentials {
-        key_id,
-        signer,
-        env,
-    })
-}
-
-pub fn load_credentials_strict(env_file: &Path) -> Result<Credentials> {
-    check_mode(env_file)?;
-    let cfg = parse_env_text(
-        &std::fs::read_to_string(env_file)
-            .with_context(|| format!("无法读取 {}", env_file.display()))?,
-    );
-    let get = |k: &str| cfg.get(k).filter(|v| !v.is_empty()).cloned();
-    let (Some(key_id), Some(key_path)) = (get("KALSHI_KEY_ID"), get("KALSHI_PRIVATE_KEY_PATH"))
-    else {
-        bail!(
-            "[缺配置] {} 里须有 KALSHI_KEY_ID 与 KALSHI_PRIVATE_KEY_PATH(不读进程环境变量)",
-            env_file.display()
-        );
-    };
-    let Some(env) = get("KALSHI_ENV") else {
-        bail!(
-            "[缺配置] {} 里须写 KALSHI_ENV(环境只认凭据文件自己写的)",
-            env_file.display()
-        );
-    };
     if crate::hosts(&env).is_none() {
         bail!("[配置错] KALSHI_ENV={env}");
     }
