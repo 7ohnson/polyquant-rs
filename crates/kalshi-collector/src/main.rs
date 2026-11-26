@@ -64,6 +64,24 @@ struct Args {
     ladder_max_per_event: usize,
     #[arg(long)]
     self_prune_days: Option<u32>,
+    #[arg(long)]
+    alarm_notify_env: Option<PathBuf>,
+    #[arg(long, default_value = "采集程序")]
+    alarm_name: String,
+    #[arg(long)]
+    alarm_off: bool,
+    #[arg(long, default_value_t = 60.0)]
+    alarm_window_mins: f64,
+    #[arg(long, default_value_t = 10.0)]
+    alarm_loss_pct: f64,
+    #[arg(long, default_value_t = 180.0)]
+    alarm_silence_secs: f64,
+    #[arg(long, default_value_t = 120.0)]
+    alarm_remind_mins: f64,
+    #[arg(long, default_value_t = 10.0)]
+    alarm_recover_mins: f64,
+    #[arg(long)]
+    alarm_test_send: bool,
 }
 
 fn main() {
@@ -98,6 +116,31 @@ fn real_main() -> Result<()> {
         .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
         .with_writer(std::io::stderr)
         .init();
+    if a.alarm_test_send {
+        let Some(p) = a.alarm_notify_env.clone() else {
+            bail!("--alarm-test-send 需要 --alarm-notify-env");
+        };
+        let text = kalshi_collector::alarm::Alarm::test_text(
+            &a.alarm_name,
+            kalshi_collector::clock::wall_s(),
+        );
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        rt.block_on(kalshi_collector::alarm::send_feishu(&p, &text))?;
+        println!("测试提醒已发出");
+        return Ok(());
+    }
+    let alarm_cfg = (!a.alarm_off).then(|| kalshi_collector::alarm::AlarmCfg {
+        name: a.alarm_name.clone(),
+        window_s: a.alarm_window_mins * 60.0,
+        loss_ratio: a.alarm_loss_pct / 100.0,
+        silence_s: a.alarm_silence_secs,
+        remind_s: a.alarm_remind_mins * 60.0,
+        recover_s: a.alarm_recover_mins * 60.0,
+        ..Default::default()
+    });
+    let alarm_env = a.alarm_notify_env.clone();
     let creds = load_credentials(
         a.env_file.as_deref(),
         a.env.as_deref(),
@@ -210,7 +253,19 @@ fn real_main() -> Result<()> {
         .enable_all()
         .build()?;
     rt.block_on(async move {
-        let c = Collector::new(opts, &env);
+        let mut c = Collector::new(opts, &env);
+        if let Some(ac) = alarm_cfg {
+            let n: Box<dyn kalshi_collector::alarm::Notify> = match alarm_env {
+                Some(p) => Box::new(kalshi_collector::alarm::FeishuNotifier::spawn(p)),
+                None => Box::new(kalshi_collector::alarm::LogOnly),
+            };
+            tracing::info!("采集报警:{ac:?}");
+            c.alarm = Some(kalshi_collector::alarm::Alarm::new(
+                ac,
+                n,
+                kalshi_collector::clock::wall_s(),
+            ));
+        }
         let stop = async {
             use tokio::signal::unix::{signal, SignalKind};
             let mut term = signal(SignalKind::terminate()).expect("SIGTERM handler");

@@ -475,3 +475,113 @@ async fn ladder_mode_end_to_end() {
         .starts_with("settled_")));
     std::fs::remove_dir_all(&root).ok();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn alarm_with_hanging_feishu_does_not_affect_recording() {
+    use kalshi_collector::alarm::{Alarm, AlarmCfg, FeishuNotifier, Notify};
+    use std::sync::Mutex;
+    struct Tap(FeishuNotifier, Arc<Mutex<Vec<String>>>);
+    impl Notify for Tap {
+        fn notify(&self, t: &str) -> bool {
+            self.1.lock().unwrap().push(t.to_string());
+            self.0.notify(t)
+        }
+    }
+    let hang = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", hang.local_addr().unwrap());
+    tokio::spawn(async move {
+        let mut keep = Vec::new();
+        while let Ok((s, _)) = hang.accept().await {
+            keep.push(s);
+        }
+    });
+    std::env::set_var("PQ_FEISHU_BASE", &base);
+    let d = tmpdir("alarm");
+    let conf = d.join("notify");
+    std::fs::create_dir_all(&conf).unwrap();
+    std::fs::write(conf.join("sec"), "x").unwrap();
+    std::fs::write(
+        conf.join("n.env"),
+        "FEISHU_APP_ID=a\nFEISHU_APP_SECRET_FILE=sec\nFEISHU_RECEIVE_ID_TYPE=open_id\nFEISHU_RECEIVE_ID=r\n",
+    )
+    .unwrap();
+
+    let fake = start(
+        FakeCfg {
+            delta_rate: 400.0,
+            gap_after: Some(300),
+            drop_after: Some(900),
+            verify: Some(Arc::new(fixture_signer(false))),
+            ..FakeCfg::default()
+        },
+        0,
+        0,
+    )
+    .await
+    .unwrap();
+    let rest = Rest::new(
+        &fake.rest_base(),
+        Some(("test-key-0000".into(), Arc::new(fixture_signer(false)))),
+    )
+    .unwrap()
+    .with_min_interval(Duration::from_millis(5));
+    let data = d.join("data");
+    let mut c = Collector::new(opts(&data, 30.0), "demo");
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let tap = Tap(FeishuNotifier::spawn(conf.join("n.env")), sent.clone());
+    c.alarm = Some(Alarm::new(
+        AlarmCfg {
+            window_s: 60.0,
+            loss_ratio: 0.01,
+            min_samples: 1,
+            ..AlarmCfg::default()
+        },
+        Box::new(tap),
+        kalshi_collector::clock::wall_s(),
+    ));
+    run(
+        c,
+        cfg(fake.ws_url(), fixture_signer(false), Some(rest)),
+        tokio::time::sleep(Duration::from_millis(4500)),
+    )
+    .await
+    .unwrap();
+    let got = sent.lock().unwrap().clone();
+    assert!(got.iter().any(|t| t.contains("断了号")), "{got:?}");
+    let all = files(&data);
+    let n_delta: usize = all
+        .iter()
+        .filter(|p| {
+            p.to_string_lossy().ends_with(".jsonl.gz")
+                && !p
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("snap_")
+        })
+        .flat_map(|p| read_gz(p))
+        .filter(|r| r["msg"]["type"] == "orderbook_delta")
+        .count();
+    assert!(n_delta > 1000, "{n_delta}");
+    assert!(all.iter().any(|p| p
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .starts_with("snap_")));
+    std::fs::remove_dir_all(&d).ok();
+}
+
+#[test]
+fn default_collector_has_no_alarm_and_tick_is_noop() {
+    let d = tmpdir("noalarm");
+    let mut c = Collector::new(opts(&d, 30.0), "demo");
+    assert!(c.alarm.is_none());
+    let before = (c.seq_gaps, c.reconnects, c.raw_dropped_budget, c.resyncs);
+    c.alarm_tick(kalshi_collector::clock::wall_s(), false);
+    assert!(c.alarm.is_none());
+    assert_eq!(
+        before,
+        (c.seq_gaps, c.reconnects, c.raw_dropped_budget, c.resyncs)
+    );
+    std::fs::remove_dir_all(&d).ok();
+}

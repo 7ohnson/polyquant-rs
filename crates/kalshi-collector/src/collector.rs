@@ -283,6 +283,7 @@ pub struct Collector {
     pub last_msg_mono: Option<f64>,
     cpu_prev: Option<(f64, f64)>,
     pub thr: Throttle,
+    pub alarm: Option<crate::alarm::Alarm>,
     pub exchange_active: Option<bool>,
     pub discovery_paths: BTreeMap<String, u64>,
     pub discovery_empty_since: Option<f64>,
@@ -379,6 +380,7 @@ impl Collector {
             last_msg_mono: None,
             cpu_prev: None,
             thr: Throttle::new(60.0),
+            alarm: None,
             exchange_active: None,
             discovery_paths: BTreeMap::new(),
             discovery_empty_since: None,
@@ -1315,6 +1317,40 @@ impl Collector {
         writeln!(f, "{line}")?;
         self.flush();
         Ok(h)
+    }
+
+    pub fn alarm_tick(&mut self, now: f64, health_ok: bool) {
+        if self.alarm.is_none() {
+            return;
+        }
+        let mut dropped = std::collections::BTreeMap::new();
+        if self.group_budgets() {
+            for g in ["BTC", "ETH", "ALT"] {
+                dropped.insert(
+                    g.to_string(),
+                    self.raw_group_dropped.get(g).copied().unwrap_or(0),
+                );
+            }
+        } else {
+            dropped.insert("ALL".to_string(), self.raw_dropped_budget);
+        }
+        let inp = crate::alarm::Input {
+            now,
+            open_markets: self
+                .subs
+                .markets
+                .values()
+                .filter(|m| m.close_ts > now)
+                .count(),
+            last_msg_age_s: self.last_msg_mono.map(|t| mono_s() - t),
+            seq_gaps: self.seq_gaps,
+            reconnects: self.reconnects,
+            dropped,
+            health_ok,
+        };
+        if let Some(a) = self.alarm.as_mut() {
+            a.observe(inp);
+        }
     }
 
     pub fn flush(&mut self) {

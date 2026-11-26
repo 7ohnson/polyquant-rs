@@ -160,9 +160,14 @@ pub async fn run(mut c: Collector, cfg: RunCfg, stop: impl Future<Output = ()>) 
                 snap_t.as_mut().reset(Instant::now() + until_next_second());
             }
             _ = &mut health_t => {
-                if let Err(e) = c.write_health(wall_s()) {
-                    c.thr.log("health", Level::ERROR, || format!("写 health 失败: {e}"));
-                }
+                let ok = match c.write_health(wall_s()) {
+                    Ok(_) => true,
+                    Err(e) => {
+                        c.thr.log("health", Level::ERROR, || format!("写 health 失败: {e}"));
+                        false
+                    }
+                };
+                c.alarm_tick(wall_s(), ok);
                 health_t.as_mut().reset(Instant::now() + Duration::from_secs_f64(c.o.health_interval_s));
             }
             _ = watchdog.tick(), if ws.is_some() => {
