@@ -387,28 +387,38 @@ fn dump_mismatches(m: &BTreeMap<String, Value>) -> Option<String> {
     }
 }
 
+pub const CERTAIN_FUNDS_CODES: [&str; 2] = ["insufficient_balance", "insufficient_shard_balance"];
+
+pub fn reject_error_code(text: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(text.trim()).ok()?;
+    if !v.is_object() {
+        return None;
+    }
+    let code_of = |o: &Value| {
+        o.get("code")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .map(String::from)
+    };
+    code_of(&v).or_else(|| v.get("error").and_then(code_of))
+}
+
 pub fn classify_reject(code: u16, text: &str) -> RejectKind {
     if is_duplicate_reject(code, text) {
         return RejectKind::Duplicate;
     }
     match code {
+        409 => RejectKind::Uncertain,
         429 | 401 => RejectKind::Certain,
-        400 | 403 | 404 | 422 => {
-            let v: Option<Value> = serde_json::from_str(text.trim()).ok();
-            let has_code = |o: &Value| {
-                o.get("code")
-                    .and_then(Value::as_str)
-                    .is_some_and(|c| !c.trim().is_empty())
-            };
-            match v {
-                Some(o)
-                    if o.is_object() && (has_code(&o) || o.get("error").is_some_and(has_code)) =>
-                {
-                    RejectKind::Certain
-                }
-                _ => RejectKind::Uncertain,
-            }
-        }
+        400 | 403 | 404 | 422 => match reject_error_code(text) {
+            Some(_) => RejectKind::Certain,
+            None => RejectKind::Uncertain,
+        },
+        400..=499 => match reject_error_code(text) {
+            Some(c) if CERTAIN_FUNDS_CODES.contains(&c.as_str()) => RejectKind::Certain,
+            _ => RejectKind::Uncertain,
+        },
         _ => RejectKind::Uncertain,
     }
 }

@@ -34,7 +34,7 @@ impl CallError {
 impl std::fmt::Display for CallError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            CallError::Http { code, text } => write!(f, "HTTP {code}: {text}"),
+            CallError::Http { code, text } => write!(f, "HTTP {code}: {}", trunc(text, 300)),
             CallError::RateLimited(ra) => write!(
                 f,
                 "REST 429 限速(Retry-After={})",
@@ -49,6 +49,8 @@ impl std::fmt::Display for CallError {
 }
 
 impl std::error::Error for CallError {}
+
+pub const HTTP_ERR_TEXT_MAX: usize = 4096;
 
 pub fn trunc(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
@@ -159,7 +161,7 @@ impl Api {
         if r.status >= 400 {
             return Err(CallError::Http {
                 code: r.status,
-                text: trunc(&r.text, 300),
+                text: trunc(&r.text, HTTP_ERR_TEXT_MAX),
             });
         }
         if is_get {

@@ -8,8 +8,8 @@ pub mod req;
 pub use api::{Api, CallError};
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use exec::{
-    classify_reject, fill_mismatches, payouts_by_market, RejectKind, FILL_PENDING_HALT,
-    META_ERR_STREAK, META_FILL_MISMATCH,
+    classify_reject, fill_mismatches, payouts_by_market, reject_error_code, RejectKind,
+    CERTAIN_FUNDS_CODES, FILL_PENDING_HALT, META_ERR_STREAK, META_FILL_MISMATCH,
 };
 pub use exec::{
     exchange_cash_flow, CashFlow, Counters, ExecConfig, ExecError, ExecHooks, Executor,
