@@ -636,6 +636,10 @@ pub struct ExState {
     pub pending_payout_u: i64,
     pub strict_markets: bool,
     pub now_s: Option<f64>,
+    pub list_markets: bool,
+    pub net_positions: bool,
+    pub reject_fractional: bool,
+    pub list_from: BTreeMap<String, f64>,
 }
 
 #[derive(Default)]
@@ -662,6 +666,12 @@ fn usd(u: i64) -> String {
 
 fn cnt(c: i64) -> String {
     format!("{}.{:02}", c / 100, c % 100)
+}
+
+fn cnt_signed(c: i64) -> String {
+    let sign = if c < 0 { "-" } else { "" };
+    let a = c.unsigned_abs() as i64;
+    format!("{sign}{}", cnt(a))
 }
 
 fn px4(bp: i64) -> String {
@@ -808,6 +818,16 @@ impl FakeExchange {
         } else {
             st.cash_u -= cost + fee;
             *st.positions.entry((ticker.to_string(), bid)).or_insert(0) += c;
+            if st.net_positions {
+                let y = *st.positions.get(&(ticker.to_string(), true)).unwrap_or(&0);
+                let n = *st.positions.get(&(ticker.to_string(), false)).unwrap_or(&0);
+                let pair = y.min(n);
+                if pair > 0 {
+                    *st.positions.entry((ticker.to_string(), true)).or_insert(0) -= pair;
+                    *st.positions.entry((ticker.to_string(), false)).or_insert(0) -= pair;
+                    st.cash_u += pair * 10_000;
+                }
+            }
         }
         (c, fee, cost)
     }
@@ -835,6 +855,8 @@ impl FakeExchange {
             || sub.starts_with("/portfolio/orders/")
             || sub == "/portfolio/balance"
             || sub == "/portfolio/fills"
+            || sub == "/portfolio/positions"
+            || (sub == "/markets" && self.with(|s| s.list_markets))
             || (sub.starts_with("/markets/")
                 && self.with(|s| {
                     let t = &sub["/markets/".len()..];
@@ -850,7 +872,7 @@ impl FakeExchange {
             }
         });
         let is_market = sub.starts_with("/markets/");
-        if !is_market && !auth_ok(method, path, &auth, verify) {
+        if !is_market && sub != "/markets" && !auth_ok(method, path, &auth, verify) {
             self.with(|s| s.auth_fail += 1);
             return full(401, err_body("authentication_error", "bad auth headers"));
         }
@@ -917,6 +939,49 @@ impl FakeExchange {
                     (page, next)
                 });
                 full(200, json!({"orders": list, "cursor": next}).to_string())
+            }
+            ("GET", "/markets") => {
+                let series = q.get("series_ticker").copied().unwrap_or("");
+                let list: Vec<Value> = self.with(|st| {
+                    let now = st.now_s.unwrap_or(f64::NEG_INFINITY);
+                    st.markets
+                        .iter()
+                        .filter(|(t, m)| {
+                            t.starts_with(&format!("{series}-"))
+                                && m.close_ts.is_some_and(|c| c > now)
+                                && st.list_from.get(*t).is_none_or(|f| now >= *f)
+                        })
+                        .map(|(t, m)| {
+                            let (yb, ya) = st.books.get(t).copied().unwrap_or((0, 10_000));
+                            let px = |bp: i64| format!("{}.{:04}", bp / 10_000, bp % 10_000);
+                            json!({"ticker": t, "status": "active",
+                                   "close_time": iso(m.close_ts.unwrap_or(0.0)),
+                                   "yes_bid_dollars": px(yb), "yes_ask_dollars": px(ya)})
+                        })
+                        .collect()
+                });
+                full(200, json!({"markets": list, "cursor": ""}).to_string())
+            }
+            ("GET", "/portfolio/positions") => {
+                let ticker = q.get("ticker").copied();
+                let list: Vec<Value> = self.with(|st| {
+                    let mut ts: Vec<String> = st.positions.keys().map(|k| k.0.clone()).collect();
+                    ts.dedup();
+                    ts.into_iter()
+                        .filter(|t| ticker.is_none_or(|x| x == t))
+                        .map(|t| {
+                            let y = *st.positions.get(&(t.clone(), true)).unwrap_or(&0);
+                            let n = *st.positions.get(&(t.clone(), false)).unwrap_or(&0);
+                            json!({"ticker": t, "position_fp": cnt_signed(y - n),
+                                   "yes_count_fp": cnt(y), "no_count_fp": cnt(n)})
+                        })
+                        .collect()
+                });
+                full(
+                    200,
+                    json!({"market_positions": list, "event_positions": [], "cursor": ""})
+                        .to_string(),
+                )
             }
             ("GET", "/portfolio/fills") => {
                 let ticker = q.get("ticker").copied().unwrap_or("");
@@ -1049,10 +1114,18 @@ impl FakeExchange {
         let g = |k: &str| req.get(k).and_then(Value::as_str).unwrap_or("").to_string();
         let (ticker, cid, side) = (g("ticker"), g("client_order_id"), g("side"));
         let reduce_only = req.get("reduce_only").and_then(Value::as_bool) == Some(true);
+        let gtc = g("time_in_force") == "good_till_canceled";
         let (Some(c), Some(bp)) = (fixed(&g("count"), 100), fixed(&g("price"), 10_000)) else {
             self.with(|st| st.creates += 1);
             return full(400, err_body("invalid_parameters", "count/price"));
         };
+        if c % 100 != 0 && self.with(|st| st.reject_fractional) {
+            self.with(|st| st.creates += 1);
+            return full(
+                400,
+                err_body("invalid_parameters", "count must be a whole number"),
+            );
+        }
         let gate = self.with(|st| {
             if !st.strict_markets {
                 return None;
@@ -1164,7 +1237,7 @@ impl FakeExchange {
             }
             _ => plan,
         };
-        let Some((mut want, mut fill_bp, ack_override, rest)) = reply else {
+        let Some((mut want, mut fill_bp, ack_override, mut rest)) = reply else {
             return full(500, err_body("internal_server_error", "unreachable"));
         };
         if matches!(script, OrderScript::Fill) {
@@ -1173,6 +1246,10 @@ impl FakeExchange {
                 fill_bp = if bid { ya } else { yb };
                 if !hit {
                     want = 0;
+                    if gtc {
+                        rest = true;
+                        fill_bp = bp;
+                    }
                 }
             }
         }

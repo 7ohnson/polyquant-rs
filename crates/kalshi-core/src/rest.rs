@@ -15,6 +15,29 @@ pub struct Rest {
     min_interval: Duration,
     last: Arc<Mutex<Option<Instant>>>,
     pin: Option<(String, u16)>,
+    tap: Option<Tap>,
+}
+
+#[derive(Debug, Clone)]
+pub struct TapRecord {
+    pub method: String,
+    pub path: String,
+    pub query: Vec<(String, String)>,
+    pub req_body: Option<String>,
+    pub status: Option<u16>,
+    pub body: String,
+    pub error: Option<String>,
+    pub t_send: f64,
+    pub t_recv: f64,
+}
+
+pub type Tap = Arc<dyn Fn(&TapRecord) + Send + Sync>;
+
+fn wall_now() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
 }
 
 pub const REST_PATHS: &[&str] = &[""];
@@ -144,6 +167,7 @@ impl Rest {
             min_interval: Duration::from_millis(250),
             last: Arc::new(Mutex::new(None)),
             pin: Some((s.host, s.port)),
+            tap: None,
         })
     }
 
@@ -199,7 +223,13 @@ impl Rest {
             min_interval: Duration::from_millis(250),
             last: Arc::new(Mutex::new(None)),
             pin: None,
+            tap: None,
         })
+    }
+
+    pub fn with_tap(mut self, tap: Tap) -> Self {
+        self.tap = Some(tap);
+        self
     }
 
     pub fn with_min_interval(mut self, d: Duration) -> Self {
@@ -342,12 +372,68 @@ impl Rest {
         body: Option<&[u8]>,
         timeout: Duration,
     ) -> std::result::Result<RawResponse, SendError> {
-        let Some((kid, signer)) = &self.auth else {
+        if self.auth.is_none() {
             return Err(SendError {
                 kind: SendErrorKind::NotSent,
                 msg: "未配置 key,请求没有发出".into(),
             });
-        };
+        }
+        self.send_tapped(method, path, query, body, timeout, true)
+            .await
+    }
+
+    pub async fn send_public(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+        timeout: Duration,
+    ) -> std::result::Result<RawResponse, SendError> {
+        self.send_tapped("GET", path, query, None, timeout, false)
+            .await
+    }
+
+    async fn send_tapped(
+        &self,
+        method: &str,
+        path: &str,
+        query: &[(&str, &str)],
+        body: Option<&[u8]>,
+        timeout: Duration,
+        signed: bool,
+    ) -> std::result::Result<RawResponse, SendError> {
+        let t_send = wall_now();
+        let r = self
+            .send_inner(method, path, query, body, timeout, signed)
+            .await;
+        if let Some(tap) = &self.tap {
+            let rec = TapRecord {
+                method: method.to_string(),
+                path: format!("{API}{path}"),
+                query: query
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+                req_body: body.map(|b| String::from_utf8_lossy(b).into_owned()),
+                status: r.as_ref().ok().map(|x| x.status),
+                body: r.as_ref().map(|x| x.text.clone()).unwrap_or_default(),
+                error: r.as_ref().err().map(|e| e.to_string()),
+                t_send,
+                t_recv: wall_now(),
+            };
+            tap(&rec);
+        }
+        r
+    }
+
+    async fn send_inner(
+        &self,
+        method: &str,
+        path: &str,
+        query: &[(&str, &str)],
+        body: Option<&[u8]>,
+        timeout: Duration,
+        signed: bool,
+    ) -> std::result::Result<RawResponse, SendError> {
         let m = reqwest::Method::from_bytes(method.as_bytes()).map_err(|_| SendError {
             kind: SendErrorKind::NotSent,
             msg: format!("非法方法 {method},请求没有发出"),
@@ -364,8 +450,16 @@ impl Rest {
         if !query.is_empty() {
             req = req.query(query);
         }
-        for (k, v) in signer.auth_headers(kid, method, &full) {
-            req = req.header(k, v);
+        if signed {
+            let Some((kid, signer)) = &self.auth else {
+                return Err(SendError {
+                    kind: SendErrorKind::NotSent,
+                    msg: "未配置 key,请求没有发出".into(),
+                });
+            };
+            for (k, v) in signer.auth_headers(kid, method, &full) {
+                req = req.header(k, v);
+            }
         }
         req = req.header("Content-Type", "application/json");
         if let Some(b) = body {
