@@ -218,10 +218,19 @@ async fn r3_s2_confirm_settle_closes_conflict_with_audit() {
         .unwrap();
     polls(&mut e, &h, 20).await;
     assert_eq!(settle_conflicts(e.ledger()).unwrap().len(), 1);
-    assert!(d.confirm_settle(MK, "", "x").is_err());
-    assert!(d.confirm_settle("KX-NONE", "op", "x").is_err());
+    assert!(d.confirm_settle(MK, "no", "", "x").is_err());
+    assert!(d.confirm_settle("KX-NONE", "no", "op", "x").is_err());
+    let err = d
+        .confirm_settle(MK, "yes", "op", "交易所客服说会更正为 no")
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("resettle") && err.contains("不同"), "{err}");
+    assert!(
+        d.confirm_settle(MK, "", "op", "x").is_err(),
+        "不填交易所结果拒"
+    );
     let st = d
-        .confirm_settle(MK, "op", "交易所客服确认将更正为 no")
+        .confirm_settle(MK, " NO ", "op", "交易所已更正为 no")
         .unwrap();
     assert!(matches!(st, SettleCheck::Conflict { .. }));
     assert!(settle_checks(e.ledger()).unwrap().is_empty());
@@ -241,11 +250,13 @@ async fn r3_s2_confirm_settle_closes_conflict_with_audit() {
             Some("settle_conflict")
         )
     );
-    assert!(d.confirm_settle(MK, "op", "again").is_err(), "已了结");
+    assert_eq!(cd["exchange_result_seen"], "no");
+    assert_eq!(cd["skipped_kplive_verify"], false);
+    assert!(d.confirm_settle(MK, "no", "op", "again").is_err(), "已了结");
     e.ledger().clear_halt().unwrap();
     d.settle_manual(MK, ManualSettle::No, "op", "x")
         .unwrap_err();
-    assert!(d.confirm_settle(MK, "op", "x").is_err());
+    assert!(d.confirm_settle(MK, "no", "op", "x").is_err());
     polls(&mut e, &h, 10).await;
     assert!(e.ledger().halt().unwrap().is_none());
 }

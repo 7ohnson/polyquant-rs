@@ -5,7 +5,7 @@ use kalshi_collector::fake::OrderScript;
 use kalshi_exec::{
     fill_mismatch_meta_unreadable, fill_mismatches, rebuild_fill_mismatches, settle_checks,
     settle_conflicts, settle_unverified_overdue, Action, Executor, ManualResolution, ManualSettle,
-    OperatorDesk, SettleCheck, Side, FILL_PENDING_HALT, META_FILL_MISMATCH, OFFLINE_UNVERIFIED,
+    OperatorDesk, SettleCheck, Side, META_FILL_MISMATCH, OFFLINE_EDIT_HALT, OFFLINE_UNVERIFIED,
     SETTLE_CONFLICT_HALT, SETTLE_UNVERIFIED_HALT, SETTLE_VERIFY_MAX_S,
 };
 use kalshi_journal::{Ledger, OrderStatus, PyNum};
@@ -103,8 +103,17 @@ async fn r4_b1_confirm_settle_without_halt() {
         .settle_manual(MK, ManualSettle::Yes, "op", "交易所迟迟不结")
         .unwrap();
     e.ledger().clear_halt().unwrap();
+    let err = desk(&h)
+        .confirm_settle(MK, "yes", "op", "交易所页面核到 yes")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("待核") && err.contains("--skip-kplive-verify-dangerous"),
+        "{err}"
+    );
+    h.clock.advance(SETTLE_VERIFY_MAX_S + 1.0);
     let st = desk(&h)
-        .confirm_settle(MK, "op", "交易所页面核到 yes")
+        .confirm_settle(MK, "yes", "op", "交易所页面核到 yes")
         .unwrap();
     assert!(matches!(st, SettleCheck::Verify { .. }));
     assert!(settle_checks(e.ledger()).unwrap().is_empty());
@@ -145,7 +154,7 @@ async fn r4_s3_unverified_cap_halts_then_confirm() {
     let last: serde_json::Value = serde_json::from_str(&hv.last().unwrap().data).unwrap();
     assert_eq!(last["code"].as_str(), Some(SETTLE_UNVERIFIED_HALT));
     desk(&h)
-        .confirm_settle(MK, "op", "交易所页面核到 yes")
+        .confirm_settle(MK, "yes", "op", "交易所页面核到 yes")
         .unwrap();
     assert!(settle_unverified_overdue(e.ledger(), now)
         .unwrap()
@@ -176,7 +185,7 @@ async fn r4_s5_unreadable_settle_event_is_conflict() {
     );
     for k in &keys {
         desk(&h)
-            .confirm_settle(k, "op", "坏事件,核过无影响")
+            .confirm_settle(k, "n/a", "op", "坏事件,核过无影响")
             .unwrap();
     }
     assert!(settle_checks(e.ledger()).unwrap().is_empty());
@@ -396,8 +405,15 @@ async fn r4_s2_offline_not_placed_confirmed_absent() {
     assert!(fill_mismatches(e.ledger()).unwrap().is_empty());
     assert_eq!(
         e.ledger().halt().unwrap().as_deref(),
-        Some(FILL_PENDING_HALT),
-        "起来时因登记停机,了结后闩锁照规矩由操作员清"
+        Some(OFFLINE_EDIT_HALT),
+        "离线改账本拉的闩锁;了结后照规矩由操作员清"
+    );
+    let hv = events_of(&e, "halt");
+    let hd: serde_json::Value = serde_json::from_str(&hv[0].data).unwrap();
+    assert_eq!(
+        (hd["code"].as_str(), hd["command"].as_str()),
+        (Some(OFFLINE_EDIT_HALT), Some("resolve")),
+        "{hd}"
     );
     assert!(rebuild_fill_mismatches(e.ledger()).unwrap().is_empty());
 }

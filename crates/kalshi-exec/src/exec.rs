@@ -2507,10 +2507,28 @@ pub const FEE_SLACK: f64 = 0.01;
 
 pub const OPERATOR_QTY_TOL: f64 = 1e-6;
 
+pub const OFFLINE_EDIT_HALT: &str = "operator_offline_edit";
+
+pub fn latch_offline_edit(ledger: &Ledger, command: &str, lock: &str) -> Result<bool> {
+    if ledger.halt()?.filter(|h| !h.is_empty()).is_some() {
+        return Ok(false);
+    }
+    ledger.set_halt(OFFLINE_EDIT_HALT)?;
+    ledger.event(
+        None,
+        "halt",
+        &json!({"code": OFFLINE_EDIT_HALT, "command": command, "ledger_lock": lock,
+                "note": "kplive 没在跑时用 kplive-op 改了账本;下次 kplive 起来不下单,先查事件、clear-halt"}),
+        None,
+    )?;
+    Ok(true)
+}
+
 fn operator_gate(
     ledger: &Ledger,
     offline: Option<&str>,
     what: &str,
+    command: &str,
 ) -> Result<(Option<String>, Value)> {
     let halt = ledger.halt()?.filter(|h| !h.is_empty());
     if halt.is_none() && offline.is_none() {
@@ -2518,13 +2536,66 @@ fn operator_gate(
             "账本没有停机闩锁、kplive 又在跑:{what}只在停机状态下、或 kplive 没在跑(kplive-op 拿得到账本锁)时可用"
         )));
     }
-    Ok((
-        halt,
-        offline.map_or(
-            Value::Null,
-            |p| json!({"kplive_running": false, "ledger_lock": p}),
-        ),
-    ))
+    let mut off = offline.map_or(
+        Value::Null,
+        |p| json!({"kplive_running": false, "ledger_lock": p}),
+    );
+    if let Some(p) = offline {
+        if latch_offline_edit(ledger, command, p)? {
+            off["latched_halt"] = json!(OFFLINE_EDIT_HALT);
+        }
+    }
+    Ok((halt, off))
+}
+
+fn offline_verify_tried(ledger: &Ledger, intent: &str) -> Result<bool> {
+    let n: i64 = ledger
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM events WHERE intent=?1 \
+             AND kind IN ('offline_resolve_check_failed','offline_resolve_unconfirmed') \
+             AND seq > COALESCE((SELECT MAX(seq) FROM events WHERE intent=?1 AND kind='operator_resolve'), 0)",
+            [intent],
+            |r| r.get(0),
+        )
+        .map_err(JournalError::from)?;
+    Ok(n > 0)
+}
+
+fn check_offline_verify(
+    ledger: &Ledger,
+    intent: &str,
+    entry: Option<&Value>,
+    command: &str,
+    skip: bool,
+    operator: &str,
+    note: &str,
+) -> Result<bool> {
+    let Some(e) = entry else {
+        return Ok(false);
+    };
+    if e.get("code").and_then(Value::as_str) != Some(OFFLINE_UNVERIFIED) {
+        return Ok(false);
+    }
+    if offline_verify_tried(ledger, intent)? {
+        return Ok(false);
+    }
+    if !skip {
+        return Err(ExecError::Operator(format!(
+            "意图号 {intent} 是离线定掉、登记\"待向交易所核实\"的单,kplive 还没向交易所核过:先起 kplive 让它核(核到结论会自己了结,\
+             核不了会记 offline_resolve_check_failed / offline_resolve_unconfirmed,之后才能 {command});\
+             确实要跳过 kplive 的核实,另加 --skip-kplive-verify-dangerous(会写醒目事件 operator_skip_kplive_verify)"
+        )));
+    }
+    ledger.event(
+        Some(intent),
+        "operator_skip_kplive_verify",
+        &json!({"command": command, "operator": operator, "note": note, "registry": e,
+                "client_id": client_order_id(intent),
+                "warning": "操作员跳过了 kplive 对这张离线定掉的单的交易所核实:发没发出去、成交多少只有操作员的说法"}),
+        None,
+    )?;
+    Ok(true)
 }
 
 fn refuse_if_registry_broken(ledger: &Ledger) -> Result<()> {
@@ -2648,6 +2719,9 @@ fn operator_resolve_on(
     if let Some(lock) = offline {
         audit["offline"] = json!({"kplive_running": false, "ledger_lock": lock,
             "note": "kplive 没在跑(kplive-op 拿到了账本锁);kplive-op 不核配置指纹,kplive 因指纹不符起不来时同样可用"});
+        if latch_offline_edit(ledger, "resolve", lock)? {
+            audit["offline"]["latched_halt"] = json!(OFFLINE_EDIT_HALT);
+        }
     }
     let verify_later =
         offline.is_some() && matches!(expect, OrderStatus::Submitting | OrderStatus::Open);
@@ -2814,13 +2888,33 @@ impl OperatorDesk {
     }
 
     pub fn confirm_fill(&self, intent: &str, operator: &str, note: &str) -> Result<Value> {
+        self.confirm_fill_inner(intent, operator, note, false)
+    }
+
+    pub fn confirm_fill_skip_verify_dangerous(
+        &self,
+        intent: &str,
+        operator: &str,
+        note: &str,
+    ) -> Result<Value> {
+        self.confirm_fill_inner(intent, operator, note, true)
+    }
+
+    fn confirm_fill_inner(
+        &self,
+        intent: &str,
+        operator: &str,
+        note: &str,
+        skip: bool,
+    ) -> Result<Value> {
         let bad = |m: String| Err(ExecError::Operator(m));
         if operator.trim().is_empty() || note.trim().is_empty() {
             return bad("操作者与说明都必须给".into());
         }
         let l = &self.ledger;
         let tx = l.begin_immediate()?;
-        let (halt, offline) = operator_gate(l, self.offline.as_deref(), "确认成交数")?;
+        let (halt, offline) =
+            operator_gate(l, self.offline.as_deref(), "确认成交数", "confirm-fill")?;
         refuse_if_registry_broken(l)?;
         let Some(row) = l.rows_where("intent=?", [intent])?.into_iter().next() else {
             return bad(format!("账本里没有意图号 {intent}"));
@@ -2840,6 +2934,15 @@ impl OperatorDesk {
                 "意图号 {intent} 没有未了结的成交不一致记录(kplive-op list 看有哪些)"
             ));
         };
+        let skipped = check_offline_verify(
+            l,
+            intent,
+            Some(&entry),
+            "confirm-fill",
+            skip,
+            operator,
+            note,
+        )?;
         match dump_mismatches(&pend) {
             Some(v) => l.set_meta(META_FILL_MISMATCH, &v, false)?,
             None => l.del_meta(META_FILL_MISMATCH)?,
@@ -2848,7 +2951,7 @@ impl OperatorDesk {
             Some(intent),
             "operator_confirm_fill",
             &json!({"operator": operator, "note": note, "halt": halt, "offline": offline,
-                    "client_id": client_order_id(intent),
+                    "client_id": client_order_id(intent), "skipped_kplive_verify": skipped,
                     "ledger": {"matched": row.matched, "avg_price": row.avg_price, "fee": row.fee, "status": row.status},
                     "exchange_reading": entry}),
             None,
@@ -2875,13 +2978,67 @@ impl OperatorDesk {
             operator,
             note,
             self.offline.as_deref(),
+            false,
         )
     }
 
-    pub fn confirm_settle(&self, market: &str, operator: &str, note: &str) -> Result<SettleCheck> {
+    pub fn correct_fill_skip_verify_dangerous(
+        &self,
+        intent: &str,
+        matched: f64,
+        avg_price: Option<f64>,
+        fee: f64,
+        operator: &str,
+        note: &str,
+    ) -> Result<FillCorrection> {
+        operator_correct_fill_on(
+            &self.ledger,
+            intent,
+            matched,
+            avg_price,
+            fee,
+            operator,
+            note,
+            self.offline.as_deref(),
+            true,
+        )
+    }
+
+    pub fn confirm_settle(
+        &self,
+        market: &str,
+        exchange_result: &str,
+        operator: &str,
+        note: &str,
+    ) -> Result<SettleCheck> {
+        self.confirm_settle_inner(market, exchange_result, operator, note, false)
+    }
+
+    pub fn confirm_settle_skip_verify_dangerous(
+        &self,
+        market: &str,
+        exchange_result: &str,
+        operator: &str,
+        note: &str,
+    ) -> Result<SettleCheck> {
+        self.confirm_settle_inner(market, exchange_result, operator, note, true)
+    }
+
+    fn confirm_settle_inner(
+        &self,
+        market: &str,
+        exchange_result: &str,
+        operator: &str,
+        note: &str,
+        skip: bool,
+    ) -> Result<SettleCheck> {
         let bad = |m: String| Err(ExecError::Operator(m));
         if operator.trim().is_empty() || note.trim().is_empty() {
             return bad("操作者与说明都必须给".into());
+        }
+        let seen = exchange_result.trim().to_ascii_lowercase();
+        if seen.is_empty() {
+            return bad("须给在交易所看到的结算结果(--exchange-result)".into());
         }
         let l = &self.ledger;
         let tx = l.begin_immediate()?;
@@ -2892,21 +3049,62 @@ impl OperatorDesk {
             ));
         };
         let ledger_result = l.settlement(market)?.and_then(|s| s.result);
+        let unreadable = market.starts_with('#');
+        if !unreadable {
+            let Some(lr) = ledger_result.as_deref() else {
+                return bad(format!("市场 {market} 账本里没有结算行,无从确认"));
+            };
+            if lr.trim().to_ascii_lowercase() != seen {
+                return bad(format!(
+                    "市场 {market} 账本的结算结果是 {lr},你在交易所看到的是 {seen}:不同就不能确认以账本为准。\
+                     账本不对用 resettle 改成交易所的结果;交易所之后会更正的,等它改成 {lr} 再确认"
+                ));
+            }
+        }
         let (st, ex) = match &state {
             SettleCheck::Verify { .. } => ("unverified", Value::Null),
             SettleCheck::Conflict {
                 exchange_result, ..
             } => ("conflict", json!(exchange_result)),
         };
-        let offline = self.offline.as_deref().map_or(
+        let mut skipped = false;
+        if let SettleCheck::Verify { since, .. } = &state {
+            let now = l.now();
+            let overdue = now.is_finite() && now - since > SETTLE_VERIFY_MAX_S;
+            if !overdue {
+                if !skip {
+                    return bad(format!(
+                        "市场 {market} 人工结算后还在待核(起于 {since},未满 {SETTLE_VERIFY_MAX_S} 秒):kplive 在向交易所核\
+                         (核到相同自动了结;kplive 没在跑就先起它)。超时后 kplive 拉 {SETTLE_UNVERIFIED_HALT},那时再确认;\
+                         确实要跳过 kplive 的核实,另加 --skip-kplive-verify-dangerous(会写醒目事件 operator_skip_kplive_verify)"
+                    ));
+                }
+                l.event(
+                    None,
+                    "operator_skip_kplive_verify",
+                    &json!({"command": "confirm-settle", "market": market, "operator": operator, "note": note,
+                            "since": since, "ledger_result": ledger_result, "exchange_result_seen": seen,
+                            "warning": "操作员跳过了 kplive 对人工结算结果的交易所核实:结果只有操作员的说法"}),
+                    None,
+                )?;
+                skipped = true;
+            }
+        }
+        let mut offline = self.offline.as_deref().map_or(
             Value::Null,
             |p| json!({"kplive_running": false, "ledger_lock": p}),
         );
+        if let Some(p) = self.offline.as_deref() {
+            if latch_offline_edit(l, "confirm-settle", p)? {
+                offline["latched_halt"] = json!(OFFLINE_EDIT_HALT);
+            }
+        }
         l.event(
             None,
             "operator_confirm_settle",
             &json!({"market": market, "operator": operator, "note": note, "halt": halt, "offline": offline,
-                    "state": st, "ledger_result": ledger_result, "exchange_result": ex}),
+                    "state": st, "ledger_result": ledger_result, "exchange_result": ex,
+                    "exchange_result_seen": seen, "skipped_kplive_verify": skipped}),
             None,
         )?;
         tx.commit().map_err(JournalError::from)?;
@@ -2924,7 +3122,12 @@ impl OperatorDesk {
         }
         let l = &self.ledger;
         let tx = l.begin_immediate()?;
-        let (halt, offline) = operator_gate(l, self.offline.as_deref(), "重建成交不一致登记")?;
+        let (halt, offline) = operator_gate(
+            l,
+            self.offline.as_deref(),
+            "重建成交不一致登记",
+            "rebuild-fill-mismatch",
+        )?;
         let Some(raw) = fill_mismatch_meta_unreadable(l)? else {
             return bad(
                 "成交不一致登记读得懂,不用重建(逐单用 correct-fill / confirm-fill 了结)".into(),
@@ -3021,7 +3224,7 @@ fn operator_settle_on(
         return bad("操作者与原因都必须给".into());
     }
     let tx = ledger.begin_immediate_nested()?;
-    let (halt, offline) = operator_gate(ledger, offline, "人工结算")?;
+    let (halt, offline) = operator_gate(ledger, offline, "人工结算", "settle")?;
     if ledger.settlement(market)?.is_some() {
         return bad(format!(
             "市场 {market} 已经结算过(要改结果用 resettle,带审计)"
@@ -3096,7 +3299,7 @@ fn operator_resettle_on(
         return bad("操作者与原因都必须给".into());
     }
     let tx = ledger.begin_immediate_nested()?;
-    let (halt, offline) = operator_gate(ledger, offline, "改结算")?;
+    let (halt, offline) = operator_gate(ledger, offline, "改结算", "resettle")?;
     let Some(have) = ledger.settlement(market)? else {
         return bad(format!("市场 {market} 还没有结算行(没结算过的用 settle)"));
     };
@@ -3195,13 +3398,14 @@ fn operator_correct_fill_on(
     operator: &str,
     note: &str,
     offline: Option<&str>,
+    skip_verify: bool,
 ) -> Result<FillCorrection> {
     let bad = |m: String| Err(ExecError::Operator(m));
     if operator.trim().is_empty() || note.trim().is_empty() {
         return bad("操作者与说明都必须给".into());
     }
     let tx = ledger.begin_immediate_nested()?;
-    let (halt, offline_audit) = operator_gate(ledger, offline, "改成交数")?;
+    let (halt, offline_audit) = operator_gate(ledger, offline, "改成交数", "correct-fill")?;
     refuse_if_registry_broken(ledger)?;
     let Some(row) = ledger.rows_where("intent=?", [intent])?.into_iter().next() else {
         return bad(format!("账本里没有意图号 {intent}"));
@@ -3255,8 +3459,17 @@ fn operator_correct_fill_on(
     };
     let charge = py_round_n(m * price.unwrap_or(0.0) + f, 6);
     let pending = fill_mismatches(ledger)?.remove(intent);
+    let skipped = check_offline_verify(
+        ledger,
+        intent,
+        pending.as_ref(),
+        "correct-fill",
+        skip_verify,
+        operator,
+        note,
+    )?;
     let audit = json!({"operator": operator, "note": note, "halt": halt, "offline": offline_audit,
-                       "client_id": client_order_id(intent),
+                       "client_id": client_order_id(intent), "skipped_kplive_verify": skipped,
                        "from_status": row.status, "old": {"matched": row.matched, "avg_price": row.avg_price, "fee": row.fee},
                        "new": {"matched": m, "avg_price": price, "fee": f}, "cleared_mismatch": pending});
     let drop_entry = |old: Option<String>| {

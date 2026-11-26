@@ -21,6 +21,7 @@ pub use exec::{
     settle_unverified, settle_verified_at, void_refunds_by_market, SettleCheck,
     SETTLE_CHECK_EVENTS, SETTLE_CONFLICT_HALT,
 };
+pub use exec::{latch_offline_edit, OFFLINE_EDIT_HALT};
 pub use exec::{
     settle_unverified_overdue, OFFLINE_UNVERIFIED, SETTLE_UNVERIFIED_HALT, SETTLE_VERIFY_MAX_S,
 };
