@@ -38,6 +38,7 @@ fn conv(src: &Path, dst: &Path, level: i32) -> Result<()> {
         if v.lines != st.lines || v.src_sha256 != st.src_sha256 {
             bail!("两遍读原文件结果不同:{} / {} 行", st.lines, v.lines);
         }
+        std::fs::OpenOptions::new().write(true).open(&tmp)?.sync_all()?;
         Ok((st, tw))
     })();
     let (st, tw) = match r {
@@ -47,8 +48,10 @@ fn conv(src: &Path, dst: &Path, level: i32) -> Result<()> {
             return Err(e);
         }
     };
-    std::fs::File::open(&tmp)?.sync_all()?;
-    std::fs::rename(&tmp, dst)?;
+    if let Err(e) = std::fs::rename(&tmp, dst) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.into());
+    }
     if let Some(d) = dst.parent() {
         let _ = std::fs::File::open(if d.as_os_str().is_empty() { Path::new(".") } else { d }).and_then(|f| f.sync_all());
     }
