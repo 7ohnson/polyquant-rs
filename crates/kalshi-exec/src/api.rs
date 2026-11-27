@@ -283,6 +283,54 @@ impl Api {
         parse_balance(&v, shard_index).map_err(CallError::BadJson)
     }
 
+    pub(crate) async fn positions_w(
+        &self,
+        pace: Pace,
+    ) -> Result<std::collections::HashMap<String, f64>, CallError> {
+        let mut out = std::collections::HashMap::new();
+        let mut cursor = String::new();
+        for _ in 0..20 {
+            let mut q: Vec<(&str, &str)> = vec![("limit", "1000")];
+            if !cursor.is_empty() {
+                q.push(("cursor", cursor.as_str()));
+            }
+            let v = self
+                .call_w("GET", "/portfolio/positions", &q, None, pace)
+                .await?;
+            let list = v
+                .get("market_positions")
+                .and_then(Value::as_array)
+                .ok_or_else(|| CallError::BadJson("持仓响应没有 market_positions".into()))?;
+            for p in list {
+                let t = p
+                    .get("ticker")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| CallError::BadJson("持仓行没有 ticker".into()))?;
+                let num = |k: &str| -> Option<f64> {
+                    match p.get(k)? {
+                        Value::String(x) => x.trim().parse::<f64>().ok(),
+                        Value::Number(n) => n.as_f64(),
+                        _ => None,
+                    }
+                };
+                let n = num("position_fp")
+                    .or_else(|| num("position"))
+                    .filter(|x| x.is_finite())
+                    .ok_or_else(|| CallError::BadJson(format!("持仓行 {t} 没有可读的 position_fp / position")))?;
+                *out.entry(t.to_string()).or_insert(0.0) += n;
+            }
+            cursor = v
+                .get("cursor")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if cursor.is_empty() {
+                return Ok(out);
+            }
+        }
+        Err(CallError::BadJson("持仓翻页超过 20 页".into()))
+    }
+
     pub async fn market(&self, ticker: &str) -> Result<Value, CallError> {
         self.market_w(ticker, Pace::Wait).await
     }

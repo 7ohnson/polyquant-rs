@@ -2384,6 +2384,13 @@ impl Executor {
         r
     }
 
+    pub async fn positions(
+        &mut self,
+    ) -> std::result::Result<std::collections::HashMap<String, f64>, CallError> {
+        let pace = self.bg_pace();
+        self.api.positions_w(pace).await
+    }
+
     pub async fn cancel_on_exit(&mut self) -> Result<usize> {
         let mut n = 0;
         for r in self.ledger.active_rows()? {
