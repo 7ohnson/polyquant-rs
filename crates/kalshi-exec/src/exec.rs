@@ -591,6 +591,14 @@ pub struct RecoverReport {
 struct Prepared {
     cid: String,
     body: Vec<u8>,
+    prep_ms: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SubmitTiming {
+    pub prep_ms: f64,
+    pub http_ms: f64,
+    pub finish_ms: f64,
 }
 
 pub struct Executor {
@@ -610,6 +618,7 @@ pub struct Executor {
     recovered: bool,
     offline: BTreeMap<String, OfflineChk>,
     verify_tried: HashSet<(String, u64)>,
+    timing: HashMap<String, SubmitTiming>,
 }
 
 impl Executor {
@@ -642,7 +651,12 @@ impl Executor {
             recovered: false,
             offline: BTreeMap::new(),
             verify_tried: HashSet::new(),
+            timing: HashMap::new(),
         })
+    }
+
+    pub fn submit_timing(&self, intent: &str) -> Option<SubmitTiming> {
+        self.timing.get(intent).copied()
     }
 
     pub fn set_hooks(&mut self, hooks: Box<dyn ExecHooks>) {
@@ -872,6 +886,7 @@ impl Executor {
         let n = reqs.len();
         let mut results: Vec<Option<Result<SubmitOutcome>>> = (0..n).map(|_| None).collect();
         let mut prepared = Vec::new();
+        self.timing.clear();
         for (i, req) in reqs.into_iter().enumerate() {
             match self.prepare(&req) {
                 Ok(p) => prepared.push((i, req, p)),
@@ -889,7 +904,17 @@ impl Executor {
             futures_util::future::join_all(futs).await
         };
         for ((i, req, p), (r, ms)) in prepared.into_iter().zip(outs) {
+            let t0 = std::time::Instant::now();
             let out = self.finish(&req, &p.cid, r, ms).await;
+            let finish_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            self.timing.insert(
+                req.intent.clone(),
+                SubmitTiming {
+                    prep_ms: p.prep_ms,
+                    http_ms: ms,
+                    finish_ms,
+                },
+            );
             if let Err(ExecError::Journal(e)) = &out {
                 let msg = e.to_string();
                 self.after_journal_error(&req, &p.cid, &msg);
@@ -903,6 +928,7 @@ impl Executor {
     }
 
     fn prepare(&mut self, req: &OrderReq) -> Result<Prepared> {
+        let t0 = std::time::Instant::now();
         if !self.recovered {
             return Err(ExecError::NotRecovered);
         }
@@ -945,6 +971,7 @@ impl Executor {
         Ok(Prepared {
             cid: req.client_order_id(),
             body: req.body(),
+            prep_ms: t0.elapsed().as_secs_f64() * 1000.0,
         })
     }
 

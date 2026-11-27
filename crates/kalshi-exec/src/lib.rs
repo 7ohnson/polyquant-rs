@@ -14,7 +14,7 @@ pub use exec::{
 pub use exec::{
     exchange_cash_flow, CashFlow, Counters, ExecConfig, ExecError, ExecHooks, Executor,
     ManualResolution, NoHooks, OperatorDesk, RecoverReport, RejectClass, Settled, SubmitOutcome,
-    TickReport,
+    SubmitTiming, TickReport,
 };
 pub use exec::{
     fill_mismatch_meta_unreadable, rebuild_fill_mismatches, settle_checks, settle_conflicts,
