@@ -27,6 +27,7 @@ pub struct FakeCfg {
     pub silent_after: Option<u64>,
     pub verify: Option<Arc<Signer>>,
     pub exchange: Option<Arc<FakeExchange>>,
+    pub rest_rows: Vec<Value>,
 }
 
 impl Default for FakeCfg {
@@ -46,6 +47,7 @@ impl Default for FakeCfg {
             silent_after: None,
             verify: None,
             exchange: None,
+            rest_rows: Vec::new(),
         }
     }
 }
@@ -466,6 +468,12 @@ async fn rest_conn(
                             tokio::time::sleep(d).await;
                         }
                     }
+                    if method == "GET" && (path == "/trade-api/v2/portfolio/balance" || path == "/trade-api/v2/portfolio/positions") {
+                        let d = ex.with(|st| st.account_get_delay);
+                        if !d.is_zero() {
+                            tokio::time::sleep(d).await;
+                        }
+                    }
                     write_reply(&mut s, code, retry_after.as_deref(), &body).await?;
                     continue;
                 }
@@ -494,9 +502,25 @@ async fn rest_conn(
                         "floor_strike": cfg.strike, "close_time": iso(cfg.close_ts - 900.0), "settlement_ts": iso(cfg.close_ts - 897.0)}),
                     ]
                 } else {
-                    cfg.markets.iter().filter(|(s, _)| s == series).map(|(_, t)| json!({
+                    let mut v: Vec<Value> = cfg.markets.iter().filter(|(s, _)| s == series).map(|(_, t)| json!({
                         "ticker": t, "floor_strike": cfg.strike, "open_time": iso(cfg.close_ts - 900.0), "close_time": iso(cfg.close_ts),
-                        "status": "active", "yes_bid_dollars": "0.4900", "yes_ask_dollars": "0.5100"})).collect()
+                        "status": "active", "yes_bid_dollars": "0.4900", "yes_ask_dollars": "0.5100"})).collect();
+                    let ev = q.get("event_ticker").copied();
+                    v.extend(
+                        cfg.rest_rows
+                            .iter()
+                            .filter(|r| match ev {
+                                Some(e) => r["event_ticker"] == e,
+                                None => {
+                                    !series.is_empty()
+                                        && r["ticker"]
+                                            .as_str()
+                                            .is_some_and(|t| t.starts_with(&format!("{series}-")))
+                                }
+                            })
+                            .cloned(),
+                    );
+                    v
                 };
                 (200, json!({"markets": ms, "cursor": ""}))
             }
@@ -629,6 +653,7 @@ pub struct ExState {
     pub extra_fills: Vec<Value>,
     pub orders_page_size: usize,
     pub market_get_delay: Duration,
+    pub account_get_delay: Duration,
     pub check_balance: bool,
     pub books: BTreeMap<String, (i64, i64)>,
     pub payout_hold: bool,
