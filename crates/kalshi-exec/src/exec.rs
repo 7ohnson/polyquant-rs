@@ -962,11 +962,13 @@ impl Executor {
         if self.sent.contains(&req.intent) {
             return Err(ExecError::AlreadySent(req.intent.clone()));
         }
+        let tx = self.ledger.begin_immediate()?;
         self.ledger
             .insert_order(&req.intent_json(), &self.cfg.mode)?;
         self.sent.insert(req.intent.clone());
         self.ledger
             .update_order(&req.intent, OrderStatus::Submitting, &[])?;
+        tx.commit().map_err(JournalError::from)?;
         self.track_market(&req.ticker, req.close_ts);
         Ok(Prepared {
             cid: req.client_order_id(),
