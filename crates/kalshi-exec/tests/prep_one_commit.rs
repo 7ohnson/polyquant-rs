@@ -58,6 +58,42 @@ async fn prepare_is_one_commit_before_post() {
 }
 
 #[tokio::test]
+async fn prepare_commit_is_in_wal_before_post_and_sync_restored() {
+    let h = H::new(1000.0, "prep-nosync").await;
+    h.ex.push_script(OrderScript::Timeout {
+        executed: true,
+        hold: Duration::from_secs(10),
+    });
+    let mut a = h.exec_with(kalshi_exec::ExecConfig {
+        post_timeout: Duration::from_secs(5),
+        ..cfg()
+    });
+    a.recover().await.unwrap();
+    let r = tokio::time::timeout(
+        Duration::from_millis(400),
+        a.submit(req("o1", MK, Side::Up, Action::Buy, PyNum::Int(3), 0.45)),
+    )
+    .await;
+    assert!(r.is_err(), "POST 在等回执时被打断");
+    assert_eq!(h.ex.creates(), 1, "请求已到交易所");
+    let other = kalshi_journal::Ledger::open_read_only(&h.path).unwrap();
+    let st = other.rows().unwrap().into_iter().find(|r| r.intent == "o1").expect("另一个连接读得到发单前的记录").status;
+    assert_eq!(st, "SUBMITTING");
+    let sync: i64 = a.ledger().conn().query_row("PRAGMA synchronous", [], |r| r.get(0)).unwrap();
+    assert_eq!(sync, 2, "提交后恢复 FULL");
+
+    let h = H::new(1000.0, "prep-nosync-ack").await;
+    let mut a = h.ready().await;
+    a.submit(req("o2", MK, Side::Up, Action::Buy, PyNum::Int(3), 0.45)).await.unwrap();
+    let t = a.submit_timing("o2").expect("过了 prepare");
+    assert!(t.wal_sync_ms.is_finite() && t.wal_sync_ms >= 0.0, "WAL 落盘用时 {}", t.wal_sync_ms);
+    assert_eq!(row(&a, "o2").status, "FILLED");
+    assert!(kinds(&a, "o2").contains(&"ack".to_string()), "{:?}", kinds(&a, "o2"));
+    let sync: i64 = a.ledger().conn().query_row("PRAGMA synchronous", [], |r| r.get(0)).unwrap();
+    assert_eq!(sync, 2, "回执落账后仍是 FULL");
+}
+
+#[tokio::test]
 async fn prepare_failure_rolls_back_row_and_sends_nothing() {
     let h = H::new(1000.0, "prep-fail").await;
     let mut a = h.ready().await;

@@ -739,3 +739,21 @@ fn update_order_joins_callers_transaction() {
     tx.commit().unwrap();
     assert_eq!(l.rows().unwrap()[0].status, "FILLED");
 }
+
+#[test]
+fn with_nosync_restores_full_even_on_error() {
+    let l = Ledger::open(tmp_db(), "fp", "live").unwrap();
+    let sync = |l: &Ledger| -> i64 { l.conn().query_row("PRAGMA synchronous", [], |r| r.get(0)).unwrap() };
+    l.with_nosync(|| {
+        assert_eq!(sync(&l), 1);
+        l.set_meta("k", "v", false)
+    })
+    .unwrap();
+    assert_eq!(sync(&l), 2);
+    assert_eq!(l.meta("k").unwrap().as_deref(), Some("v"));
+    let r: Result<()> = l.with_nosync(|| Err(JournalError::BadInput("注入".into())));
+    assert!(r.is_err());
+    assert_eq!(sync(&l), 2);
+    assert_eq!(l.wal_path().to_string_lossy(), format!("{}-wal", l.path().display()));
+    crate::sync_wal(&l.wal_path()).unwrap();
+}

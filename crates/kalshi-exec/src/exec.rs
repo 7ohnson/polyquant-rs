@@ -599,6 +599,7 @@ pub struct SubmitTiming {
     pub prep_ms: f64,
     pub http_ms: f64,
     pub finish_ms: f64,
+    pub wal_sync_ms: f64,
 }
 
 pub struct Executor {
@@ -893,7 +894,8 @@ impl Executor {
                 Err(e) => results[i] = Some(Err(e)),
             }
         }
-        let outs = {
+        let wal = (!prepared.is_empty()).then(|| self.ledger.wal_path());
+        let (outs, wal_sync) = {
             let api = &self.api;
             let clock = &self.clock;
             let futs = prepared.iter().map(|(_, _, p)| async move {
@@ -901,7 +903,27 @@ impl Executor {
                 let r = api.create(&p.body).await;
                 (r, (clock.mono() - t0) * 1000.0)
             });
-            futures_util::future::join_all(futs).await
+            let sync = async move {
+                let wal = wal?;
+                let t0 = std::time::Instant::now();
+                let r = match tokio::task::spawn_blocking(move || kalshi_journal::sync_wal(&wal)).await {
+                    Ok(r) => r.map_err(|e| e.to_string()),
+                    Err(e) => Err(e.to_string()),
+                };
+                Some((r, t0.elapsed().as_secs_f64() * 1000.0))
+            };
+            futures_util::future::join(futures_util::future::join_all(futs), sync).await
+        };
+        let wal_sync_ms = match wal_sync {
+            Some((Err(err), _)) => {
+                let _ = self.event(None, "wal_sync_error", json!({"error": trunc(&err, 200)}));
+                if let Ok(true) = self.ledger.latch_halt("journal_error") {
+                    let _ = self.event(None, "halt", json!({"code": "journal_error"}));
+                }
+                f64::NAN
+            }
+            Some((Ok(()), ms)) => ms,
+            None => f64::NAN,
         };
         for ((i, req, p), (r, ms)) in prepared.into_iter().zip(outs) {
             let t0 = std::time::Instant::now();
@@ -913,6 +935,7 @@ impl Executor {
                     prep_ms: p.prep_ms,
                     http_ms: ms,
                     finish_ms,
+                    wal_sync_ms,
                 },
             );
             if let Err(ExecError::Journal(e)) = &out {
@@ -962,13 +985,15 @@ impl Executor {
         if self.sent.contains(&req.intent) {
             return Err(ExecError::AlreadySent(req.intent.clone()));
         }
-        let tx = self.ledger.begin_immediate()?;
-        self.ledger
-            .insert_order(&req.intent_json(), &self.cfg.mode)?;
-        self.sent.insert(req.intent.clone());
-        self.ledger
-            .update_order(&req.intent, OrderStatus::Submitting, &[])?;
-        tx.commit().map_err(JournalError::from)?;
+        self.ledger.with_nosync(|| {
+            let tx = self.ledger.begin_immediate()?;
+            self.ledger
+                .insert_order(&req.intent_json(), &self.cfg.mode)?;
+            self.sent.insert(req.intent.clone());
+            self.ledger
+                .update_order(&req.intent, OrderStatus::Submitting, &[])?;
+            tx.commit().map_err(JournalError::from)
+        })?;
         self.track_market(&req.ticker, req.close_ts);
         Ok(Prepared {
             cid: req.client_order_id(),
@@ -1048,7 +1073,9 @@ impl Executor {
         if let Some(t) = req.decision.get("trigger") {
             data.insert("trigger".into(), t.clone());
         }
-        self.event(Some(&req.intent), "ack", Value::Object(data))?;
+        let data = Value::Object(data);
+        self.ledger
+            .with_nosync(|| self.ledger.event(Some(&req.intent), "ack", &data, None))?;
         let shares = req.shares.as_f64();
         let status = if a.matched >= shares - EPS {
             OrderStatus::Filled

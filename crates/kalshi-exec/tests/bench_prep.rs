@@ -19,7 +19,7 @@ async fn bench_prepare_fsync() {
         .unwrap_or(200);
     let h = H::new(1.0e6, "bench-prep").await;
     let mut e = h.ready().await;
-    let (mut prep, mut fin) = (vec![], vec![]);
+    let (mut prep, mut fin, mut ws) = (vec![], vec![], vec![]);
     for i in 0..n {
         let intent = format!("b{i}");
         let mk = format!("KXBTC15M-26NOV27{:04}-{}", i / 10, i % 10);
@@ -29,6 +29,7 @@ async fn bench_prepare_fsync() {
         let t = e.submit_timing(&intent).expect("过了 prepare");
         prep.push(t.prep_ms);
         fin.push(t.finish_ms);
+        ws.push(t.wal_sync_ms);
     }
     let fmt = |v: &mut Vec<f64>| {
         format!(
@@ -41,4 +42,5 @@ async fn bench_prepare_fsync() {
     println!("BENCH n={n} dir={}", h.path.parent().unwrap().display());
     println!("BENCH prep_ms   {}", fmt(&mut prep));
     println!("BENCH finish_ms {}", fmt(&mut fin));
+    println!("BENCH wal_sync_ms {}", fmt(&mut ws));
 }

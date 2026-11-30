@@ -447,6 +447,10 @@ pub struct RestoreView {
 
 type Clock = Box<dyn Fn() -> f64 + Send>;
 
+pub fn sync_wal(wal: &Path) -> std::io::Result<()> {
+    std::fs::OpenOptions::new().write(true).open(wal)?.sync_data()
+}
+
 fn wall_clock() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -564,6 +568,21 @@ impl Ledger {
         } else {
             Ok(None)
         }
+    }
+
+    pub fn with_nosync<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        self.db.execute_batch("PRAGMA synchronous=NORMAL")?;
+        let r = f();
+        let back = self.db.execute_batch("PRAGMA synchronous=FULL");
+        let v = r?;
+        back?;
+        Ok(v)
+    }
+
+    pub fn wal_path(&self) -> PathBuf {
+        let mut p = self.path.clone().into_os_string();
+        p.push("-wal");
+        PathBuf::from(p)
     }
 
     pub fn in_transaction(&self) -> bool {
