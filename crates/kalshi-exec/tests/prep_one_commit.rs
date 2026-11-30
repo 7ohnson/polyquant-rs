@@ -152,3 +152,18 @@ async fn prepare_refuses_inside_outer_transaction() {
     a.ledger().conn().execute_batch("ROLLBACK").unwrap();
     assert!(a.ledger().rows().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn wal_sync_error_latches_and_refuses_next_submit() {
+    let h = H::new(1000.0, "wal-err").await;
+    let mut a = h.ready().await;
+    std::fs::remove_file(a.ledger().wal_path()).unwrap();
+    let _ = a.submit(req("w1", MK, Side::Up, Action::Buy, PyNum::Int(3), 0.45)).await;
+    assert!(a.submit_timing("w1").expect("过了 prepare").wal_sync_ms.is_nan());
+    let evs: Vec<String> = a.ledger().events().unwrap().into_iter().map(|x| x.kind).collect();
+    assert!(evs.iter().any(|k| k == "wal_sync_error"), "{evs:?}");
+    assert_eq!(a.ledger().halt().unwrap().as_deref(), Some("journal_error"));
+    let r = a.submit(req("w2", MK, Side::Up, Action::Buy, PyNum::Int(3), 0.45)).await;
+    assert!(matches!(r, Err(ExecError::Journal(_))), "{r:?}");
+    assert_eq!(h.ex.creates(), 1, "第二单没发");
+}

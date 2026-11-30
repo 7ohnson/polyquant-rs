@@ -573,14 +573,13 @@ impl Ledger {
     pub fn with_nosync<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
         self.db.execute_batch("PRAGMA synchronous=NORMAL")?;
         let r = f();
-        let back = self.db.execute_batch("PRAGMA synchronous=FULL");
-        let v = r?;
-        back?;
-        Ok(v)
+        self.db.execute_batch("PRAGMA synchronous=FULL")?;
+        r
     }
 
     pub fn wal_path(&self) -> PathBuf {
-        let mut p = self.path.clone().into_os_string();
+        let base = self.db.path().filter(|p| !p.is_empty()).map(PathBuf::from).unwrap_or_else(|| self.path.clone());
+        let mut p = base.into_os_string();
         p.push("-wal");
         PathBuf::from(p)
     }

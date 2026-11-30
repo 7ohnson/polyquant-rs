@@ -620,6 +620,7 @@ pub struct Executor {
     offline: BTreeMap<String, OfflineChk>,
     verify_tried: HashSet<(String, u64)>,
     timing: HashMap<String, SubmitTiming>,
+    wal_broken: Option<String>,
 }
 
 impl Executor {
@@ -653,6 +654,7 @@ impl Executor {
             offline: BTreeMap::new(),
             verify_tried: HashSet::new(),
             timing: HashMap::new(),
+            wal_broken: None,
         })
     }
 
@@ -916,6 +918,7 @@ impl Executor {
         };
         let wal_sync_ms = match wal_sync {
             Some((Err(err), _)) => {
+                self.wal_broken = Some(trunc(&err, 200));
                 let _ = self.event(None, "wal_sync_error", json!({"error": trunc(&err, 200)}));
                 if let Ok(true) = self.ledger.latch_halt("journal_error") {
                     let _ = self.event(None, "halt", json!({"code": "journal_error"}));
@@ -954,6 +957,9 @@ impl Executor {
         let t0 = std::time::Instant::now();
         if !self.recovered {
             return Err(ExecError::NotRecovered);
+        }
+        if let Some(why) = &self.wal_broken {
+            return Err(ExecError::Journal(JournalError::BadInput(format!("WAL 落盘报过错,不再发单:{why}"))));
         }
         req.validate()?;
         if let Some(h) = self.ledger.halt()?.filter(|h| !h.is_empty()) {

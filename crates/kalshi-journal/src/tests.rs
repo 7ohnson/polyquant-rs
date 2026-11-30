@@ -754,6 +754,6 @@ fn with_nosync_restores_full_even_on_error() {
     let r: Result<()> = l.with_nosync(|| Err(JournalError::BadInput("注入".into())));
     assert!(r.is_err());
     assert_eq!(sync(&l), 2);
-    assert_eq!(l.wal_path().to_string_lossy(), format!("{}-wal", l.path().display()));
+    assert!(l.wal_path().to_string_lossy().ends_with("-wal") && l.wal_path().is_file(), "{:?}", l.wal_path());
     crate::sync_wal(&l.wal_path()).unwrap();
 }
