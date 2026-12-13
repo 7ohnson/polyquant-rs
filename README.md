@@ -30,6 +30,20 @@ cargo run --release -- paper --venue polymarket --config config/polymarket.json 
 
 `--record` keeps a tape of everything the strategy saw. Pass that file to `replay` to rerun the session after you change a rule.
 
+### What you add yourself
+
+The repository ships without accounts, keys or money. Up to here you need none. After that:
+
+| You add | Where it goes | Guide |
+|---|---|---|
+| Kalshi API key | `~/.config/polyquant/kalshi.env` and `kalshi.pem` | [Kalshi](docs/SETUP.md#kalshi) |
+| Polymarket private key, wallet address and Chainlink key | `~/.config/polyquant/polymarket.env` | [Polymarket](docs/SETUP.md#polymarket) |
+| Your order sizes and loss limits | a copy of the file in `config/` | [Every setting](docs/CONFIG.md) |
+| A server, if it should run around the clock | | [Operations](docs/OPERATIONS.md) |
+
+> [!CAUTION]
+> Keys belong in those files outside the repository. Never commit one, and never paste one into an issue or a chat.
+
 ## How it is built
 
 <p align="center"><img src="docs/images/architecture.svg" width="100%" alt="Layer diagram. Kalshi feeds kalshi-core and Polymarket feeds poly-core. Both emit Event to strategy, which emits OrderIntent to risk, which passes it through the Gateway trait to paper, kalshi-exec or poly-exec. All three write to the journal. The bot crate drives every layer."></p>
@@ -102,7 +116,7 @@ These contracts do not settle on the last price. They settle on the average of s
 
 The two rules never hold opposite sides of the same market. Kalshi nets them against each other, and one rule would silently close the position of the other.
 
-Every threshold lives in [`config/`](config). Delete the `flip_follow` or `midband` block to switch that rule off. To add your own, write a module next to these two and call it from `Engine::step`.
+Every threshold lives in [`config/`](config) and is explained in [`docs/CONFIG.md`](docs/CONFIG.md). Delete the `flip_follow` or `midband` block to switch that rule off. To add your own, write a module next to these two and call it from `Engine::step`.
 
 We publish the rules and not their results. Edges in these markets are small and fade, and a setting that worked for someone else says little about tomorrow. Record your own tapes and test on those.
 
@@ -110,43 +124,24 @@ We publish the rules and not their results. Edges in these markets are small and
 
 Start on paper, then the Kalshi demo exchange, then small. The sample configs allow $5 per entry, $40 of open exposure, a pause after losing $25 in a day and a full halt after losing $100.
 
-### Kalshi
+[`docs/SETUP.md`](docs/SETUP.md) walks through the accounts, the keys and the usual error messages. With the files in place, the steps are the same for both exchanges.
 
-Create an API key on the website and save the private key next to a credentials file, both outside this repository:
-
-```bash
-mkdir -p ~/.config/polyquant
-cp deploy/kalshi.env.example ~/.config/polyquant/kalshi.env
-chmod 600 ~/.config/polyquant/kalshi.env ~/.config/polyquant/kalshi.pem
-```
-
-Fill in the key ID, then check it. This reads the balance and sends no order:
+**Check** the credentials. This reads the balance and sends no order:
 
 ```bash
 cargo run --release -- check --venue kalshi --config config/kalshi.json --env-file ~/.config/polyquant/kalshi.env
+cargo run --release -- check --venue polymarket --config config/polymarket.json --env-file ~/.config/polyquant/polymarket.env
 ```
 
-Trade on the demo exchange:
+**Trade on Kalshi's demo exchange**, with play money. Polymarket has no demo:
 
 ```bash
 cargo run --release -- live --venue kalshi --config config/kalshi.json --env-file ~/.config/polyquant/kalshi.env
 ```
 
-For real money, use a production key and add `--env prod --real-money`.
+**Trade real money** by adding `--env prod --real-money` on Kalshi, with a production key, or `--real-money` on Polymarket. Without that flag the bot refuses.
 
-### Polymarket
-
-You need a funded account that has traded at least once on the website, which sets the token approvals, and a [Chainlink Data Streams](https://app.chain.link) API key for the index the markets settle on. There is no demo exchange.
-
-```bash
-cp deploy/polymarket.env.example ~/.config/polyquant/polymarket.env
-chmod 600 ~/.config/polyquant/polymarket.env
-cargo run --release -- check --venue polymarket --config config/polymarket.json --env-file ~/.config/polyquant/polymarket.env
-```
-
-If that looks right, `live --venue polymarket ... --real-money` starts trading.
-
-Leave the sample sizes as they are for the first session, which keeps orders close to the exchange minimum, and compare the ledger with your Polymarket trade history after the first market has settled. If the two ever disagree, the bot halts.
+Leave the sample sizes as they are for the first session and compare the ledger with the exchange's website after the first contract has settled. If the bot finds that the two disagree, it halts.
 
 ### Keeping it running
 

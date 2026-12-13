@@ -40,3 +40,26 @@ impl Config {
         self.risk.validate()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::Value;
+
+    fn check(v: &Value, doc: &str) {
+        for (name, v) in v.as_object().into_iter().flatten() {
+            match v {
+                Value::Object(_) => check(v, doc),
+                _ => assert!(
+                    doc.contains(&format!("| `{name}` | {v} |")),
+                    "docs/CONFIG.md does not explain {name} with its sample value {v}"
+                ),
+            }
+        }
+    }
+
+    #[test]
+    fn every_setting_is_documented() {
+        let v = serde_json::from_str(include_str!("../../../config/kalshi.json")).unwrap();
+        check(&v, include_str!("../../../docs/CONFIG.md"));
+    }
+}
