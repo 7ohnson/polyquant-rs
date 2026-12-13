@@ -79,13 +79,28 @@ The venues differ in almost everything: signing, price encoding, how an order is
 
 **SQLite, not a database server.** There is one writer, and the ledger has to be there when the network is not. The file can be copied and opened anywhere.
 
+## Measured latency
+
+These numbers come from the private bots this project grew out of, running in Ohio against Kalshi. They are not measurements of this repository, which has not placed a real order yet.
+
+| What | Median | 90th percentile | Measured on |
+|---|---|---|---|
+| Decision to the exchange's answer | 18.5 ms | 45 ms | Rust bot, 56 real orders, 27 Nov to 3 Dec 2026 |
+| of which writing the order to the ledger first | 7.7 ms | 11.2 ms | same orders |
+| of which the request itself, on a warm connection | 9.8 ms | 12.2 ms | same orders |
+| Decision to match | 23 ms | 30 ms | earlier Python bot, 164 real orders, November 2026 |
+
+The last row stops at a different moment, so do not subtract it from the first. The ledger write waits for the disk, so use an NVMe drive.
+
+**Rust alone did not make it fast.** Market data reached the server in about 4.5 ms, yet in one busy close the Rust bot fell 2.66 seconds behind it. At more than 3,500 messages a second, 77% of the work was one function that rescanned a 60-second window on every message. Keeping only the values that could still matter gave identical results, and at a later close with up to 5,768 messages a second the largest delay was 22 ms. Everything else took about 15 µs per message in a replay.
+
 ## Why the servers are where they are
 
-<p align="center"><img src="docs/images/hosting.svg" width="100%" alt="Kalshi orders take 23 milliseconds at the median from a host in Ohio. Polymarket orders take 234 milliseconds from a host in Ireland, of which about 200 are spent inside the exchange. Research runs on a separate machine."></p>
+<p align="center"><img src="docs/images/hosting.svg" width="100%" alt="Kalshi orders took 18.5 milliseconds at the median from decision to answer, from a host in Ohio with our private Rust bot. Polymarket orders took 234 milliseconds from sending to match, from a host in Ireland with our earlier Python bot, and about 200 of those were spent inside the exchange. Research runs on a separate machine."></p>
 
-**Kalshi: Ohio.** The trading API runs in AWS `us-east-2`. From an Ohio datacenter we measured about 7 ms round trip, 10 ms for an order on a warm connection and 23 ms from decision to match (30 ms at the 90th percentile). Opening a new connection costs about 100 ms, so the bot keeps one warm. Syncing the ledger takes about 8 ms, so use an NVMe disk.
+**Kalshi: Ohio.** The trading API runs in AWS `us-east-2`. From an Ohio datacenter we measured about 7 ms round trip. Opening a new connection costs about 100 ms, so the bot keeps one warm.
 
-**Polymarket: Ireland.** Polymarket names `eu-west-2` (London) as its primary region and `eu-west-1` (Ireland) as the closest one that is not restricted. From Ireland a warm request took about 32 ms. An order took 234 ms, and about 200 ms of that passed inside the exchange. A closer machine could save perhaps 10 to 20 ms, which is not worth chasing.
+**Polymarket: Ireland.** Polymarket names `eu-west-2` (London) as its primary region and `eu-west-1` (Ireland) as the closest one that is not restricted. From Ireland a warm request took about 32 ms. An order took about 234 ms from sending to match with our earlier Python bot, and about 200 ms of that passed inside the exchange. A closer machine could save perhaps 10 to 20 ms, which is not worth chasing.
 
 **Price feeds matter less than you would think.** Coinbase trades reached Ohio in about 29 ms and Binance in about 73 ms. The rules here decide once a second, so neither is the bottleneck.
 

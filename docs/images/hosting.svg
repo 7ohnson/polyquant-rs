@@ -117,10 +117,10 @@
 <text x="1146.0" y="198.0" textLength="6.0" fill="#6C9BFF">:</text>
 <text x="48.0" y="208.0" textLength="540.0" fill="#3DDBA4">: . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .:</text>
 <text x="612.0" y="208.0" textLength="540.0" fill="#6C9BFF">: . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .:</text>
-<text x="210.0" y="298.0" textLength="78.0" fill="#3DDBA4">@@@@@@@@@@@@@</text>
-<text x="210.0" y="308.0" textLength="78.0" fill="#3DDBA4">@@@@@@@@@@@@@</text>
-<text x="210.0" y="318.0" textLength="78.0" fill="#3DDBA4">@@@@@@@@@@@@@</text>
-<text x="210.0" y="328.0" textLength="78.0" fill="#3DDBA4">@@@@@@@@@@@@@</text>
+<text x="210.0" y="298.0" textLength="66.0" fill="#3DDBA4">@@@@@@@@@@@</text>
+<text x="210.0" y="308.0" textLength="66.0" fill="#3DDBA4">@@@@@@@@@@@</text>
+<text x="210.0" y="318.0" textLength="66.0" fill="#3DDBA4">@@@@@@@@@@@</text>
+<text x="210.0" y="328.0" textLength="66.0" fill="#3DDBA4">@@@@@@@@@@@</text>
 <text x="210.0" y="358.0" textLength="120.0" fill="#6C9BFF">@@@@@@@@@@@@@@@@@@@@</text>
 <text x="336.0" y="358.0" textLength="144.0" fill="#8A8A8A">::::::::::::::::::::::::</text>
 <text x="876.0" y="358.0" textLength="156.0" fill="#8A8A8A">::::::::::::::::::::::::::</text>
@@ -170,14 +170,14 @@
 <text x="922.0" y="102.0" textLength="158.9" font-size="22" font-weight="700" fill="#FFFFFF">Trading host</text>
 <text x="922.0" y="130.0" textLength="132.4" font-size="22" font-weight="700" fill="#FFFFFF">in Ireland</text>
 <text x="922.0" y="164.0" textLength="184.2" font-size="18" font-weight="400" fill="#B4B4B4">32 ms per request</text>
-<text x="48.0" y="268.0" textLength="466.6" font-size="25" font-weight="700" fill="#FFFFFF">How long an order takes, median</text>
+<text x="48.0" y="268.0" textLength="466.6" font-size="25" font-weight="700" fill="#FFFFFF">Where the time of an order goes</text>
 <text x="48.0" y="317.0" textLength="79.5" font-size="22" font-weight="700" fill="#FFFFFF">Kalshi</text>
-<text x="310.5" y="317.0" textLength="66.2" font-size="22" font-weight="700" fill="#FFFFFF">23 ms</text>
+<text x="294.8" y="317.0" textLength="92.7" font-size="22" font-weight="700" fill="#FFFFFF">18.5 ms</text>
 <text x="48.0" y="377.0" textLength="132.4" font-size="22" font-weight="700" fill="#FFFFFF">Polymarket</text>
 <text x="486.4" y="376.0" textLength="385.3" font-size="20" font-weight="400" fill="#FFFFFF">about 200 ms inside the exchange</text>
 <text x="1049.0" y="377.0" textLength="79.5" font-size="22" font-weight="700" fill="#FFFFFF">234 ms</text>
-<text x="210.0" y="424.0" textLength="465.9" font-size="18" font-weight="400" fill="#B4B4B4">A closer host would speed up Kalshi orders.</text>
-<text x="210.0" y="450.0" textLength="520.1" font-size="18" font-weight="400" fill="#B4B4B4">On Polymarket it could only touch the blue part.</text>
+<text x="210.0" y="424.0" textLength="812.7" font-size="18" font-weight="400" fill="#B4B4B4">Kalshi: decision to answer, median of 56 real orders, our private Rust bot.</text>
+<text x="210.0" y="450.0" textLength="921.1" font-size="18" font-weight="400" fill="#B4B4B4">Polymarket: sending to match, our earlier Python bot. Distance is only the blue part.</text>
 <text x="72.0" y="532.0" textLength="318.5" font-size="23" font-weight="700" fill="#FFFFFF">Research host, anywhere</text>
 <text x="72.0" y="564.0" textLength="910.2" font-size="18" font-weight="400" fill="#B4B4B4">Records raw market data, replays tapes, backtests new rules. Holds no keys and sends</text>
 <text x="72.0" y="590.0" textLength="856.0" font-size="18" font-weight="400" fill="#B4B4B4">no orders, so a heavy job can never slow down or break the machine that trades.</text>
