@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/images/hero.svg" width="100%" alt="polyquant, next to an ASCII trading bot: one Rust engine that trades short crypto contracts on Kalshi and Polymarket, from replay to live"></p>
+<p align="center"><img src="docs/images/hero.svg" width="100%" alt="polyquant, next to a line drawing of a trading bot: one Rust engine that trades short crypto contracts on Kalshi and Polymarket, from replay to live"></p>
 
 Kalshi and Polymarket both list contracts that ask whether Bitcoin will be higher in fifteen minutes than it is now. polyquant records those markets, replays them, trades them with simulated money and trades them for real. All four run the same loop, the same strategy code and the same ledger.
 
