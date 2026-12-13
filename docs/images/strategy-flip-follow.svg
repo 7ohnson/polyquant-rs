@@ -1,42 +1,371 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="560" viewBox="0 0 1200 560" role="img" aria-labelledby="t d">
-<title id="t">Flip-follow</title>
-<desc id="d">The market price of Up crosses fifty cents. For ten seconds the rule may buy the new favourite, as long as the ask plus fee stays at least two cents below fair value.</desc>
-<rect x="0" y="0" width="1200" height="560" rx="24" fill="#0D1320"/>
-<path d="M110 460L800 460" fill="none" stroke="#2A3752" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
-<text x="98" y="467" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9AA8BF" text-anchor="end">0¢</text>
-<path d="M110 360L800 360" fill="none" stroke="#2A3752" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
-<text x="98" y="367" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9AA8BF" text-anchor="end">25¢</text>
-<path d="M110 260L800 260" fill="none" stroke="#2A3752" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
-<text x="98" y="267" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9AA8BF" text-anchor="end">50¢</text>
-<path d="M110 160L800 160" fill="none" stroke="#2A3752" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
-<text x="98" y="167" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9AA8BF" text-anchor="end">75¢</text>
-<path d="M110 60L800 60" fill="none" stroke="#2A3752" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
-<text x="98" y="67" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9AA8BF" text-anchor="end">100¢</text>
-<text x="110" y="494" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9AA8BF" text-anchor="middle">60 s left</text>
-<text x="282.5" y="494" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9AA8BF" text-anchor="middle">45 s left</text>
-<text x="455" y="494" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9AA8BF" text-anchor="middle">30 s left</text>
-<text x="627.5" y="494" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9AA8BF" text-anchor="middle">15 s left</text>
-<text x="800" y="494" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9AA8BF" text-anchor="end">close</text>
-<rect x="409" y="60" width="115" height="400" rx="0" fill="#FFB547" fill-opacity="0.13"/>
-<path d="M110.0 429.5L121.5 420.9L133.0 387.1L144.5 375.4L156.0 368.0L167.5 321.9L179.0 340.9L190.5 394.3L202.0 401.7L213.5 380.3L225.0 355.4L236.5 371.1L248.0 349.3L259.5 344.7L271.0 369.9L282.5 347.2L294.0 345.2L305.5 337.9L317.0 374.8L328.5 378.9L340.0 282.5L351.5 274.7L363.0 219.0L374.5 181.6L386.0 152.3L397.5 134.5L409.0 135.1L420.5 99.1L432.0 109.4L443.5 87.5L455.0 85.0L466.5 90.6L478.0 76.3L489.5 70.9L501.0 65.6L512.5 61.6L524.0 63.8L535.5 62.1L547.0 64.4L558.5 67.1L570.0 71.9L581.5 140.8L593.0 119.9L604.5 120.3L616.0 175.3L627.5 224.0L639.0 136.7L650.5 91.2L662.0 67.2L673.5 63.0L685.0 60.3L696.5 60.0L708.0 60.0L719.5 60.0L731.0 60.0L742.5 60.0L754.0 60.0L765.5 60.0L777.0 60.0L788.5 60.0" fill="none" stroke="#FFB547" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
-<path d="M110.0 401.7L121.5 401.7L133.0 401.7L144.5 401.7L156.0 401.7L167.5 394.4L179.0 365.3L190.5 355.3L202.0 348.9L213.5 309.2L225.0 325.5L236.5 371.5L248.0 377.8L259.5 359.4L271.0 338.0L282.5 351.5L294.0 332.8L305.5 328.9L317.0 350.5L328.5 331.0L340.0 329.3L351.5 323.0L363.0 354.7L374.5 358.2L386.0 275.3L397.5 268.6L409.0 220.8L420.5 188.6L432.0 163.4L443.5 148.1L455.0 148.6L466.5 117.7L478.0 126.5L489.5 107.7L501.0 105.5L512.5 110.3L524.0 98.1L535.5 93.4L547.0 88.8L558.5 85.4L570.0 87.3L581.5 85.8L593.0 87.8L604.5 90.1L616.0 94.3L627.5 153.5L639.0 135.5L650.5 135.8L662.0 183.1L673.5 225.0L685.0 150.0L696.5 110.9L708.0 90.2L719.5 86.6L731.0 84.3L742.5 84.0L754.0 84.0L765.5 84.0L777.0 84.0L788.5 84.0" fill="none" stroke="#6C9BFF" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
-<path d="M110 260L800 260" fill="none" stroke="#9AA8BF" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="4 8"/>
-<circle cx="409.0" cy="220.8" r="9" fill="#EAF0F8" stroke="#0D1320" stroke-width="3"/>
-<circle cx="443.5" cy="148.1" r="9" fill="#EAF0F8" stroke="#0D1320" stroke-width="3"/>
-<text x="413" y="50" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="600" fill="#FFB547" text-anchor="start">10 s window</text>
-<rect x="848" y="60" width="304" height="440" rx="14" fill="#151E30" stroke="#2A3752" stroke-width="2"/>
-<path d="M872 97L902 97" fill="none" stroke="#FFB547" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
-<text x="918" y="104" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="21" font-weight="700" fill="#EAF0F8" text-anchor="start">Fair value</text>
-<text x="872" y="134" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="400" fill="#9AA8BF" text-anchor="start">from the settlement model,</text>
-<text x="872" y="161" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="400" fill="#9AA8BF" text-anchor="start">leads the book here</text>
-<path d="M872 203L902 203" fill="none" stroke="#6C9BFF" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
-<text x="918" y="210" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="21" font-weight="700" fill="#EAF0F8" text-anchor="start">Ask for Up</text>
-<text x="872" y="240" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="400" fill="#9AA8BF" text-anchor="start">crossing 50¢ opens a window</text>
-<text x="872" y="267" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="400" fill="#9AA8BF" text-anchor="start">of ten seconds</text>
-<circle cx="887.0" cy="309.0" r="8" fill="#EAF0F8"/>
-<text x="918" y="316" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="21" font-weight="700" fill="#EAF0F8" text-anchor="start">Buy</text>
-<text x="872" y="346" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="400" fill="#9AA8BF" text-anchor="start">only while fair value beats</text>
-<text x="872" y="373" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="400" fill="#9AA8BF" text-anchor="start">ask plus fee by 2¢, twice</text>
-<text x="872" y="400" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="400" fill="#9AA8BF" text-anchor="start">at most, at least 3 s apart</text>
-<text x="110" y="530" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="18" font-weight="400" fill="#9AA8BF" text-anchor="start">Illustrative path, not market data</text>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="560" viewBox="0 0 1200 560" role="img" aria-labelledby="t d"><title id="t">Flip-follow</title><desc id="d">The market price of Up crosses fifty cents. For ten seconds the rule may buy the new favourite, as long as the ask plus fee stays at least two cents below fair value.</desc>
+<rect width="1200" height="560" rx="24" fill="#000"/><g font-family="Menlo,Consolas,'DejaVu Sans Mono',monospace">
+<g font-size="9.97" font-weight="700">
+<text x="114.0" y="68.0" textLength="294.0" fill="#8A8A8A">. . . . . . . . . . . . . . . . . . . . . . . . .</text>
+<text x="408.0" y="68.0" textLength="6.0" fill="#FFB547">.</text>
+<text x="414.0" y="68.0" textLength="6.0" fill="#8A8A8A">.</text>
+<text x="420.0" y="68.0" textLength="6.0" fill="#FFB547">.</text>
+<text x="426.0" y="68.0" textLength="6.0" fill="#8A8A8A">.</text>
+<text x="432.0" y="68.0" textLength="6.0" fill="#FFB547">.</text>
+<text x="438.0" y="68.0" textLength="6.0" fill="#8A8A8A">.</text>
+<text x="444.0" y="68.0" textLength="6.0" fill="#FFB547">.</text>
+<text x="450.0" y="68.0" textLength="6.0" fill="#8A8A8A">.</text>
+<text x="456.0" y="68.0" textLength="6.0" fill="#FFB547">.</text>
+<text x="462.0" y="68.0" textLength="6.0" fill="#8A8A8A">.</text>
+<text x="468.0" y="68.0" textLength="6.0" fill="#FFB547">.</text>
+<text x="474.0" y="68.0" textLength="6.0" fill="#8A8A8A">.</text>
+<text x="480.0" y="68.0" textLength="6.0" fill="#FFB547">.</text>
+<text x="486.0" y="68.0" textLength="6.0" fill="#8A8A8A">.</text>
+<text x="492.0" y="68.0" textLength="48.0" fill="#FFB547">@@@@@@@@</text>
+<text x="546.0" y="68.0" textLength="102.0" fill="#8A8A8A">. . . . . . . . .</text>
+<text x="648.0" y="68.0" textLength="126.0" fill="#FFB547">@@@@@@@@@@@@@@@@@@@@@</text>
+<text x="774.0" y="68.0" textLength="6.0" fill="#8A8A8A">.</text>
+<text x="828.0" y="68.0" textLength="324.0" fill="#8A8A8A">+$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$XXXX+</text>
+<text x="402.0" y="78.0" textLength="114.0" fill="#FFB547">. . . . . .@@@@@. .</text>
+<text x="534.0" y="78.0" textLength="30.0" fill="#FFB547">@@@@@</text>
+<text x="642.0" y="78.0" textLength="12.0" fill="#FFB547">@@</text>
+<text x="828.0" y="78.0" textLength="12.0" fill="#8A8A8A">$x</text>
+<text x="1140.0" y="78.0" textLength="12.0" fill="#8A8A8A">+;</text>
+<text x="408.0" y="88.0" textLength="102.0" fill="#FFB547">. . . @ .@@ . . .</text>
+<text x="558.0" y="88.0" textLength="6.0" fill="#FFB547">@</text>
+<text x="636.0" y="88.0" textLength="12.0" fill="#FFB547">@@</text>
+<text x="708.0" y="88.0" textLength="66.0" fill="#B4B4B4">@@@@@@@@@@@</text>
+<text x="828.0" y="88.0" textLength="12.0" fill="#8A8A8A">$x</text>
+<text x="1140.0" y="88.0" textLength="12.0" fill="#8A8A8A">+;</text>
+<text x="402.0" y="98.0" textLength="114.0" fill="#FFB547">. . .@@@@@. . . . .</text>
+<text x="516.0" y="98.0" textLength="90.0" fill="#B4B4B4">@@@@@@@@@@@@@@@</text>
+<text x="630.0" y="98.0" textLength="12.0" fill="#FFB547">@@</text>
+<text x="684.0" y="98.0" textLength="30.0" fill="#B4B4B4">@@@@@</text>
+<text x="828.0" y="98.0" textLength="12.0" fill="#8A8A8A">$x</text>
+<text x="852.0" y="98.0" textLength="30.0" fill="#FFB547">@@@@@</text>
+<text x="1140.0" y="98.0" textLength="12.0" fill="#8A8A8A">+;</text>
+<text x="408.0" y="108.0" textLength="90.0" fill="#FFB547">@@.@. . . . . .</text>
+<text x="504.0" y="108.0" textLength="18.0" fill="#B4B4B4">@@@</text>
+<text x="558.0" y="108.0" textLength="6.0" fill="#FFB547">@</text>
+<text x="600.0" y="108.0" textLength="6.0" fill="#B4B4B4">@</text>
+<text x="630.0" y="108.0" textLength="6.0" fill="#FFB547">@</text>
+<text x="678.0" y="108.0" textLength="12.0" fill="#B4B4B4">@@</text>
+<text x="828.0" y="108.0" textLength="12.0" fill="#8A8A8A">$x</text>
+<text x="1140.0" y="108.0" textLength="12.0" fill="#8A8A8A">+;</text>
+<text x="402.0" y="118.0" textLength="66.0" fill="#FFB547">.@.@@ . . .</text>
+<text x="474.0" y="118.0" textLength="36.0" fill="#B4B4B4">@@@@@@</text>
+<text x="510.0" y="118.0" textLength="6.0" fill="#FFB547">.</text>
+<text x="558.0" y="118.0" textLength="12.0" fill="#FFB547">@@</text>
+<text x="600.0" y="118.0" textLength="12.0" fill="#B4B4B4">@@</text>
+<text x="624.0" y="118.0" textLength="12.0" fill="#FFB547">@@</text>
+<text x="678.0" y="118.0" textLength="6.0" fill="#B4B4B4">@</text>
+<text x="828.0" y="118.0" textLength="12.0" fill="#8A8A8A">$x</text>
+<text x="1140.0" y="118.0" textLength="12.0" fill="#8A8A8A">+;</text>
+<text x="402.0" y="128.0" textLength="48.0" fill="#FFB547">@@ . . .</text>
+<text x="450.0" y="128.0" textLength="30.0" fill="#B4B4B4">@@@@@</text>
+<text x="480.0" y="128.0" textLength="30.0" fill="#FFB547">. . .</text>
+<text x="564.0" y="128.0" textLength="30.0" fill="#FFB547">@ @@@</text>
+<text x="606.0" y="128.0" textLength="6.0" fill="#B4B4B4">@</text>
+<text x="624.0" y="128.0" textLength="6.0" fill="#FFB547">@</text>
+<text x="672.0" y="128.0" textLength="12.0" fill="#B4B4B4">@@</text>
+<text x="828.0" y="128.0" textLength="12.0" fill="#8A8A8A">$x</text>
+<text x="1140.0" y="128.0" textLength="12.0" fill="#8A8A8A">+;</text>
+<text x="390.0" y="138.0" textLength="66.0" fill="#FFB547">@@@ . . . .</text>
+<text x="462.0" y="138.0" textLength="12.0" fill="#B4B4B4">@@</text>
+<text x="474.0" y="138.0" textLength="42.0" fill="#FFB547">. . . .</text>
+<text x="564.0" y="138.0" textLength="36.0" fill="#FFB547">@@@ @@</text>
+<text x="606.0" y="138.0" textLength="6.0" fill="#B4B4B4">@</text>
+<text x="624.0" y="138.0" textLength="6.0" fill="#FFB547">@</text>
+<text x="672.0" y="138.0" textLength="6.0" fill="#B4B4B4">@</text>
+<text x="828.0" y="138.0" textLength="12.0" fill="#8A8A8A">$x</text>
+<text x="1140.0" y="138.0" textLength="12.0" fill="#8A8A8A">+;</text>
+<text x="384.0" y="148.0" textLength="42.0" fill="#FFB547">@@@@. .</text>
+<text x="426.0" y="148.0" textLength="18.0" fill="#FFFFFF">@@@</text>
+<text x="444.0" y="148.0" textLength="66.0" fill="#FFB547">. . . . . .</text>
+<text x="564.0" y="148.0" textLength="12.0" fill="#FFB547">@@</text>
+<text x="594.0" y="148.0" textLength="6.0" fill="#FFB547">@</text>
+<text x="606.0" y="148.0" textLength="36.0" fill="#B4B4B4">@ @@@@</text>
+<text x="666.0" y="148.0" textLength="12.0" fill="#B4B4B4">@@</text>
+<text x="828.0" y="148.0" textLength="12.0" fill="#8A8A8A">$x</text>
+<text x="1140.0" y="148.0" textLength="12.0" fill="#8A8A8A">+;</text>
+<text x="378.0" y="158.0" textLength="12.0" fill="#FFB547">@@</text>
+<text x="402.0" y="158.0" textLength="18.0" fill="#FFB547">. .</text>
+<text x="420.0" y="158.0" textLength="30.0" fill="#FFFFFF">@@@@@</text>
+<text x="450.0" y="158.0" textLength="66.0" fill="#FFB547">. . . . . .</text>
+<text x="594.0" y="158.0" textLength="6.0" fill="#FFB547">@</text>
+<text x="612.0" y="158.0" textLength="12.0" fill="#B4B4B4">@@</text>
+<text x="636.0" y="158.0" textLength="6.0" fill="#B4B4B4">@</text>
+<text x="666.0" y="158.0" textLength="6.0" fill="#B4B4B4">@</text>
+<text x="828.0" y="158.0" textLength="12.0" fill="#8A8A8A">$x</text>
+<text x="1140.0" y="158.0" textLength="12.0" fill="#8A8A8A">+;</text>
+<text x="114.0" y="168.0" textLength="258.0" fill="#8A8A8A">. . . . . . . . . . . . . . . . . . . . . .</text>
+<text x="372.0" y="168.0" textLength="12.0" fill="#FFB547">@@</text>
+<text x="390.0" y="168.0" textLength="18.0" fill="#8A8A8A">. .</text>
+<text x="408.0" y="168.0" textLength="18.0" fill="#FFB547">. .</text>
+<text x="426.0" y="168.0" textLength="18.0" fill="#FFFFFF">@@@</text>
+<text x="444.0" y="168.0" textLength="18.0" fill="#FFB547">. .</text>
+<text x="462.0" y="168.0" textLength="6.0" fill="#8A8A8A">.</text>
+<text x="468.0" y="168.0" textLength="6.0" fill="#FFB547">.</text>
+<text x="474.0" y="168.0" textLength="6.0" fill="#8A8A8A">.</text>
+<text x="480.0" y="168.0" textLength="6.0" fill="#FFB547">.</text>
+<text x="486.0" y="168.0" textLength="6.0" fill="#8A8A8A">.</text>
+<text x="492.0" y="168.0" textLength="6.0" fill="#FFB547">.</text>
+<text x="498.0" y="168.0" textLength="6.0" fill="#8A8A8A">.</text>
+<text x="504.0" y="168.0" textLength="6.0" fill="#FFB547">.</text>
+<text x="510.0" y="168.0" textLength="78.0" fill="#8A8A8A">. . . . . . .</text>
+<text x="594.0" y="168.0" textLength="12.0" fill="#FFB547">@@</text>
+<text x="606.0" y="168.0" textLength="6.0" fill="#8A8A8A">.</text>
+<text x="618.0" y="168.0" textLength="6.0" fill="#FFB547">@</text>
+<text x="630.0" y="168.0" textLength="6.0" fill="#8A8A8A">.</text>
+<text x="636.0" y="168.0" textLength="12.0" fill="#B4B4B4">@@</text>
+<text x="654.0" y="168.0" textLength="6.0" fill="#8A8A8A">.</text>
+<text x="666.0" y="168.0" textLength="6.0" fill="#B4B4B4">@</text>
+<text x="678.0" y="168.0" textLength="102.0" fill="#8A8A8A">. . . . . . . . .</text>
+<text x="828.0" y="168.0" textLength="12.0" fill="#8A8A8A">$x</text>
+<text x="1140.0" y="168.0" textLength="12.0" fill="#8A8A8A">+;</text>
+<text x="366.0" y="178.0" textLength="12.0" fill="#FFB547">@@</text>
+<text x="402.0" y="178.0" textLength="114.0" fill="#FFB547">. . . . . . . . . .</text>
+<text x="600.0" y="178.0" textLength="6.0" fill="#FFB547">@</text>
+<text x="618.0" y="178.0" textLength="6.0" fill="#FFB547">@</text>
+<text x="642.0" y="178.0" textLength="6.0" fill="#B4B4B4">@</text>
+<text x="660.0" y="178.0" textLength="12.0" fill="#B4B4B4">@@</text>
+<text x="828.0" y="178.0" textLength="12.0" fill="#8A8A8A">$x</text>
+<text x="1140.0" y="178.0" textLength="12.0" fill="#8A8A8A">+;</text>
+<text x="366.0" y="188.0" textLength="6.0" fill="#FFB547">@</text>
+<text x="408.0" y="188.0" textLength="6.0" fill="#FFB547">.</text>
+<text x="414.0" y="188.0" textLength="6.0" fill="#B4B4B4">@</text>
+<text x="420.0" y="188.0" textLength="90.0" fill="#FFB547">. . . . . . . .</text>
+<text x="600.0" y="188.0" textLength="6.0" fill="#FFB547">@</text>
+<text x="618.0" y="188.0" textLength="6.0" fill="#FFB547">@</text>
+<text x="642.0" y="188.0" textLength="6.0" fill="#B4B4B4">@</text>
+<text x="660.0" y="188.0" textLength="6.0" fill="#B4B4B4">@</text>
+<text x="828.0" y="188.0" textLength="12.0" fill="#8A8A8A">$x</text>
+<text x="1140.0" y="188.0" textLength="12.0" fill="#8A8A8A">+;</text>
+<text x="360.0" y="198.0" textLength="12.0" fill="#FFB547">@@</text>
+<text x="402.0" y="198.0" textLength="6.0" fill="#FFB547">.</text>
+<text x="408.0" y="198.0" textLength="12.0" fill="#B4B4B4">@@</text>
+<text x="426.0" y="198.0" textLength="90.0" fill="#FFB547">. . . . . . . .</text>
+<text x="600.0" y="198.0" textLength="24.0" fill="#FFB547">@@@@</text>
+<text x="642.0" y="198.0" textLength="24.0" fill="#B4B4B4">@@ @</text>
+<text x="828.0" y="198.0" textLength="12.0" fill="#8A8A8A">$x</text>
+<text x="852.0" y="198.0" textLength="30.0" fill="#B4B4B4">@@@@@</text>
+<text x="1140.0" y="198.0" textLength="12.0" fill="#8A8A8A">+;</text>
+<text x="360.0" y="208.0" textLength="6.0" fill="#FFB547">@</text>
+<text x="408.0" y="208.0" textLength="102.0" fill="#FFB547">. . . . . . . . .</text>
+<text x="606.0" y="208.0" textLength="12.0" fill="#FFB547">@@</text>
+<text x="648.0" y="208.0" textLength="18.0" fill="#B4B4B4">@ @</text>
+<text x="828.0" y="208.0" textLength="12.0" fill="#8A8A8A">$x</text>
+<text x="1140.0" y="208.0" textLength="12.0" fill="#8A8A8A">+;</text>
+<text x="354.0" y="218.0" textLength="12.0" fill="#FFB547">@@</text>
+<text x="396.0" y="218.0" textLength="18.0" fill="#FFFFFF">@@@</text>
+<text x="414.0" y="218.0" textLength="102.0" fill="#FFB547">. . . . . . . . .</text>
+<text x="606.0" y="218.0" textLength="12.0" fill="#FFB547">@@</text>
+<text x="648.0" y="218.0" textLength="18.0" fill="#B4B4B4">@@@</text>
+<text x="828.0" y="218.0" textLength="12.0" fill="#8A8A8A">$x</text>
+<text x="1140.0" y="218.0" textLength="12.0" fill="#8A8A8A">+;</text>
+<text x="354.0" y="228.0" textLength="6.0" fill="#FFB547">@</text>
+<text x="390.0" y="228.0" textLength="30.0" fill="#FFFFFF">@@@@@</text>
+<text x="420.0" y="228.0" textLength="90.0" fill="#FFB547">. . . . . . . .</text>
+<text x="606.0" y="228.0" textLength="12.0" fill="#FFB547">@@</text>
+<text x="654.0" y="228.0" textLength="6.0" fill="#B4B4B4">@</text>
+<text x="828.0" y="228.0" textLength="12.0" fill="#8A8A8A">$x</text>
+<text x="1140.0" y="228.0" textLength="12.0" fill="#8A8A8A">+;</text>
+<text x="354.0" y="238.0" textLength="6.0" fill="#FFB547">@</text>
+<text x="396.0" y="238.0" textLength="18.0" fill="#FFFFFF">@@@</text>
+<text x="414.0" y="238.0" textLength="102.0" fill="#FFB547">. . . . . . . . .</text>
+<text x="654.0" y="238.0" textLength="6.0" fill="#B4B4B4">@</text>
+<text x="828.0" y="238.0" textLength="12.0" fill="#8A8A8A">$x</text>
+<text x="1140.0" y="238.0" textLength="12.0" fill="#8A8A8A">+;</text>
+<text x="348.0" y="248.0" textLength="12.0" fill="#FFB547">@@</text>
+<text x="408.0" y="248.0" textLength="102.0" fill="#FFB547">. . . . . . . . .</text>
+<text x="828.0" y="248.0" textLength="12.0" fill="#8A8A8A">$x</text>
+<text x="1140.0" y="248.0" textLength="12.0" fill="#8A8A8A">+;</text>
+<text x="348.0" y="258.0" textLength="6.0" fill="#FFB547">@</text>
+<text x="390.0" y="258.0" textLength="12.0" fill="#B4B4B4">@@</text>
+<text x="402.0" y="258.0" textLength="114.0" fill="#FFB547">. . . . . . . . . .</text>
+<text x="828.0" y="258.0" textLength="12.0" fill="#8A8A8A">$x</text>
+<text x="1140.0" y="258.0" textLength="12.0" fill="#8A8A8A">+;</text>
+<text x="114.0" y="268.0" textLength="234.0" fill="#B4B4B4">---------------------------------------</text>
+<text x="348.0" y="268.0" textLength="6.0" fill="#FFB547">@</text>
+<text x="354.0" y="268.0" textLength="432.0" fill="#B4B4B4">------@-----------------------------------------------------------------</text>
+<text x="828.0" y="268.0" textLength="12.0" fill="#8A8A8A">$x</text>
+<text x="1140.0" y="268.0" textLength="12.0" fill="#8A8A8A">+;</text>
+<text x="342.0" y="278.0" textLength="12.0" fill="#FFB547">@@</text>
+<text x="378.0" y="278.0" textLength="18.0" fill="#B4B4B4">@@@</text>
+<text x="402.0" y="278.0" textLength="114.0" fill="#FFB547">. . . . . . . . . .</text>
+<text x="828.0" y="278.0" textLength="12.0" fill="#8A8A8A">$x</text>
+<text x="1140.0" y="278.0" textLength="12.0" fill="#8A8A8A">+;</text>
+<text x="330.0" y="288.0" textLength="18.0" fill="#FFB547">@@@</text>
+<text x="378.0" y="288.0" textLength="6.0" fill="#B4B4B4">@</text>
+<text x="408.0" y="288.0" textLength="102.0" fill="#FFB547">. . . . . . . . .</text>
+<text x="828.0" y="288.0" textLength="12.0" fill="#8A8A8A">$x</text>
+<text x="858.0" y="288.0" textLength="18.0" fill="#FFFFFF">@@@</text>
+<text x="1140.0" y="288.0" textLength="12.0" fill="#8A8A8A">+;</text>
+<text x="330.0" y="298.0" textLength="6.0" fill="#FFB547">@</text>
+<text x="372.0" y="298.0" textLength="12.0" fill="#B4B4B4">@@</text>
+<text x="402.0" y="298.0" textLength="114.0" fill="#FFB547">. . . . . . . . . .</text>
+<text x="828.0" y="298.0" textLength="12.0" fill="#8A8A8A">$x</text>
+<text x="852.0" y="298.0" textLength="30.0" fill="#FFFFFF">@@@@@</text>
+<text x="1140.0" y="298.0" textLength="12.0" fill="#8A8A8A">+;</text>
+<text x="330.0" y="308.0" textLength="6.0" fill="#FFB547">@</text>
+<text x="372.0" y="308.0" textLength="6.0" fill="#B4B4B4">@</text>
+<text x="408.0" y="308.0" textLength="102.0" fill="#FFB547">. . . . . . . . .</text>
+<text x="828.0" y="308.0" textLength="12.0" fill="#8A8A8A">$x</text>
+<text x="858.0" y="308.0" textLength="18.0" fill="#FFFFFF">@@@</text>
+<text x="1140.0" y="308.0" textLength="12.0" fill="#8A8A8A">+;</text>
+<text x="210.0" y="318.0" textLength="12.0" fill="#B4B4B4">@@</text>
+<text x="330.0" y="318.0" textLength="6.0" fill="#FFB547">@</text>
+<text x="372.0" y="318.0" textLength="6.0" fill="#B4B4B4">@</text>
+<text x="402.0" y="318.0" textLength="114.0" fill="#FFB547">. . . . . . . . . .</text>
+<text x="828.0" y="318.0" textLength="12.0" fill="#8A8A8A">$x</text>
+<text x="1140.0" y="318.0" textLength="12.0" fill="#8A8A8A">+;</text>
+<text x="168.0" y="328.0" textLength="6.0" fill="#FFB547">@</text>
+<text x="204.0" y="328.0" textLength="24.0" fill="#B4B4B4">@@@@</text>
+<text x="330.0" y="328.0" textLength="6.0" fill="#FFB547">@</text>
+<text x="342.0" y="328.0" textLength="6.0" fill="#B4B4B4">@</text>
+<text x="372.0" y="328.0" textLength="6.0" fill="#B4B4B4">@</text>
+<text x="408.0" y="328.0" textLength="102.0" fill="#FFB547">. . . . . . . . .</text>
+<text x="828.0" y="328.0" textLength="12.0" fill="#8A8A8A">$x</text>
+<text x="1140.0" y="328.0" textLength="12.0" fill="#8A8A8A">+;</text>
+<text x="162.0" y="338.0" textLength="18.0" fill="#FFB547">@@@</text>
+<text x="204.0" y="338.0" textLength="6.0" fill="#B4B4B4">@</text>
+<text x="222.0" y="338.0" textLength="6.0" fill="#B4B4B4">@</text>
+<text x="288.0" y="338.0" textLength="18.0" fill="#B4B4B4">@@@</text>
+<text x="318.0" y="338.0" textLength="36.0" fill="#B4B4B4">@@@@@@</text>
+<text x="372.0" y="338.0" textLength="6.0" fill="#B4B4B4">@</text>
+<text x="402.0" y="338.0" textLength="114.0" fill="#FFB547">. . . . . . . . . .</text>
+<text x="828.0" y="338.0" textLength="12.0" fill="#8A8A8A">$x</text>
+<text x="1140.0" y="338.0" textLength="12.0" fill="#8A8A8A">+;</text>
+<text x="162.0" y="348.0" textLength="24.0" fill="#FFB547">@ @@</text>
+<text x="198.0" y="348.0" textLength="12.0" fill="#B4B4B4">@@</text>
+<text x="222.0" y="348.0" textLength="12.0" fill="#B4B4B4">@@</text>
+<text x="258.0" y="348.0" textLength="6.0" fill="#FFB547">@</text>
+<text x="264.0" y="348.0" textLength="30.0" fill="#B4B4B4">@@ @@</text>
+<text x="294.0" y="348.0" textLength="12.0" fill="#FFB547">@@</text>
+<text x="306.0" y="348.0" textLength="18.0" fill="#B4B4B4">@@@</text>
+<text x="324.0" y="348.0" textLength="6.0" fill="#FFB547">@</text>
+<text x="348.0" y="348.0" textLength="30.0" fill="#B4B4B4">@@ @@</text>
+<text x="408.0" y="348.0" textLength="102.0" fill="#FFB547">. . . . . . . . .</text>
+<text x="828.0" y="348.0" textLength="12.0" fill="#8A8A8A">$x</text>
+<text x="1140.0" y="348.0" textLength="12.0" fill="#8A8A8A">+;</text>
+<text x="156.0" y="358.0" textLength="12.0" fill="#FFB547">@@</text>
+<text x="180.0" y="358.0" textLength="6.0" fill="#FFB547">@</text>
+<text x="192.0" y="358.0" textLength="12.0" fill="#B4B4B4">@@</text>
+<text x="228.0" y="358.0" textLength="6.0" fill="#B4B4B4">@</text>
+<text x="240.0" y="358.0" textLength="18.0" fill="#FFB547">@@@</text>
+<text x="258.0" y="358.0" textLength="30.0" fill="#B4B4B4">@@@@@</text>
+<text x="288.0" y="358.0" textLength="18.0" fill="#FFB547">@ @</text>
+<text x="306.0" y="358.0" textLength="12.0" fill="#B4B4B4">@@</text>
+<text x="324.0" y="358.0" textLength="6.0" fill="#FFB547">@</text>
+<text x="354.0" y="358.0" textLength="18.0" fill="#B4B4B4">@ @</text>
+<text x="402.0" y="358.0" textLength="114.0" fill="#FFB547">. . . . . . . . . .</text>
+<text x="828.0" y="358.0" textLength="12.0" fill="#8A8A8A">$x</text>
+<text x="1140.0" y="358.0" textLength="12.0" fill="#8A8A8A">+;</text>
+<text x="114.0" y="368.0" textLength="42.0" fill="#8A8A8A">. . . .</text>
+<text x="156.0" y="368.0" textLength="6.0" fill="#FFB547">@</text>
+<text x="162.0" y="368.0" textLength="18.0" fill="#8A8A8A">. .</text>
+<text x="180.0" y="368.0" textLength="12.0" fill="#B4B4B4">@@</text>
+<text x="198.0" y="368.0" textLength="18.0" fill="#8A8A8A">. .</text>
+<text x="216.0" y="368.0" textLength="12.0" fill="#FFB547">@@</text>
+<text x="228.0" y="368.0" textLength="12.0" fill="#B4B4B4">@@</text>
+<text x="240.0" y="368.0" textLength="6.0" fill="#FFB547">@</text>
+<text x="246.0" y="368.0" textLength="6.0" fill="#8A8A8A">.</text>
+<text x="252.0" y="368.0" textLength="12.0" fill="#B4B4B4">@@</text>
+<text x="264.0" y="368.0" textLength="18.0" fill="#FFB547">@@@</text>
+<text x="282.0" y="368.0" textLength="18.0" fill="#8A8A8A">. .</text>
+<text x="306.0" y="368.0" textLength="6.0" fill="#FFB547">@</text>
+<text x="318.0" y="368.0" textLength="6.0" fill="#8A8A8A">.</text>
+<text x="324.0" y="368.0" textLength="6.0" fill="#FFB547">@</text>
+<text x="330.0" y="368.0" textLength="18.0" fill="#8A8A8A">. .</text>
+<text x="354.0" y="368.0" textLength="18.0" fill="#B4B4B4">@@@</text>
+<text x="378.0" y="368.0" textLength="30.0" fill="#8A8A8A">. . .</text>
+<text x="408.0" y="368.0" textLength="6.0" fill="#FFB547">.</text>
+<text x="414.0" y="368.0" textLength="6.0" fill="#8A8A8A">.</text>
+<text x="420.0" y="368.0" textLength="6.0" fill="#FFB547">.</text>
+<text x="426.0" y="368.0" textLength="6.0" fill="#8A8A8A">.</text>
+<text x="432.0" y="368.0" textLength="6.0" fill="#FFB547">.</text>
+<text x="438.0" y="368.0" textLength="6.0" fill="#8A8A8A">.</text>
+<text x="444.0" y="368.0" textLength="6.0" fill="#FFB547">.</text>
+<text x="450.0" y="368.0" textLength="6.0" fill="#8A8A8A">.</text>
+<text x="456.0" y="368.0" textLength="6.0" fill="#FFB547">.</text>
+<text x="462.0" y="368.0" textLength="6.0" fill="#8A8A8A">.</text>
+<text x="468.0" y="368.0" textLength="6.0" fill="#FFB547">.</text>
+<text x="474.0" y="368.0" textLength="6.0" fill="#8A8A8A">.</text>
+<text x="480.0" y="368.0" textLength="6.0" fill="#FFB547">.</text>
+<text x="486.0" y="368.0" textLength="6.0" fill="#8A8A8A">.</text>
+<text x="492.0" y="368.0" textLength="6.0" fill="#FFB547">.</text>
+<text x="498.0" y="368.0" textLength="6.0" fill="#8A8A8A">.</text>
+<text x="504.0" y="368.0" textLength="6.0" fill="#FFB547">.</text>
+<text x="510.0" y="368.0" textLength="270.0" fill="#8A8A8A">. . . . . . . . . . . . . . . . . . . . . . .</text>
+<text x="828.0" y="368.0" textLength="12.0" fill="#8A8A8A">$x</text>
+<text x="1140.0" y="368.0" textLength="12.0" fill="#8A8A8A">+;</text>
+<text x="144.0" y="378.0" textLength="18.0" fill="#FFB547">@@@</text>
+<text x="174.0" y="378.0" textLength="12.0" fill="#B4B4B4">@@</text>
+<text x="186.0" y="378.0" textLength="6.0" fill="#FFB547">@</text>
+<text x="216.0" y="378.0" textLength="18.0" fill="#FFB547">@ @</text>
+<text x="234.0" y="378.0" textLength="24.0" fill="#B4B4B4">@@@@</text>
+<text x="264.0" y="378.0" textLength="12.0" fill="#FFB547">@@</text>
+<text x="306.0" y="378.0" textLength="24.0" fill="#FFB547">@@ @</text>
+<text x="402.0" y="378.0" textLength="114.0" fill="#FFB547">. . . . . . . . . .</text>
+<text x="828.0" y="378.0" textLength="12.0" fill="#8A8A8A">$x</text>
+<text x="1140.0" y="378.0" textLength="12.0" fill="#8A8A8A">+;</text>
+<text x="138.0" y="388.0" textLength="12.0" fill="#FFB547">@@</text>
+<text x="168.0" y="388.0" textLength="12.0" fill="#B4B4B4">@@</text>
+<text x="186.0" y="388.0" textLength="6.0" fill="#FFB547">@</text>
+<text x="210.0" y="388.0" textLength="12.0" fill="#FFB547">@@</text>
+<text x="240.0" y="388.0" textLength="12.0" fill="#B4B4B4">@@</text>
+<text x="312.0" y="388.0" textLength="18.0" fill="#FFB547">@@@</text>
+<text x="408.0" y="388.0" textLength="102.0" fill="#FFB547">. . . . . . . . .</text>
+<text x="828.0" y="388.0" textLength="12.0" fill="#8A8A8A">$x</text>
+<text x="1140.0" y="388.0" textLength="12.0" fill="#8A8A8A">+;</text>
+<text x="132.0" y="398.0" textLength="12.0" fill="#FFB547">@@</text>
+<text x="168.0" y="398.0" textLength="6.0" fill="#B4B4B4">@</text>
+<text x="186.0" y="398.0" textLength="30.0" fill="#FFB547">@@ @@</text>
+<text x="402.0" y="398.0" textLength="114.0" fill="#FFB547">. . . . . . . . . .</text>
+<text x="828.0" y="398.0" textLength="12.0" fill="#8A8A8A">$x</text>
+<text x="1140.0" y="398.0" textLength="12.0" fill="#8A8A8A">+;</text>
+<text x="114.0" y="408.0" textLength="60.0" fill="#B4B4B4">@@@@@@@@@@</text>
+<text x="192.0" y="408.0" textLength="18.0" fill="#FFB547">@@@</text>
+<text x="408.0" y="408.0" textLength="102.0" fill="#FFB547">. . . . . . . . .</text>
+<text x="828.0" y="408.0" textLength="12.0" fill="#8A8A8A">$x</text>
+<text x="1140.0" y="408.0" textLength="12.0" fill="#8A8A8A">+;</text>
+<text x="126.0" y="418.0" textLength="6.0" fill="#FFB547">@</text>
+<text x="402.0" y="418.0" textLength="114.0" fill="#FFB547">. . . . . . . . . .</text>
+<text x="828.0" y="418.0" textLength="12.0" fill="#8A8A8A">$x</text>
+<text x="1140.0" y="418.0" textLength="12.0" fill="#8A8A8A">+;</text>
+<text x="120.0" y="428.0" textLength="12.0" fill="#FFB547">@@</text>
+<text x="408.0" y="428.0" textLength="102.0" fill="#FFB547">. . . . . . . . .</text>
+<text x="828.0" y="428.0" textLength="12.0" fill="#8A8A8A">$x</text>
+<text x="1140.0" y="428.0" textLength="12.0" fill="#8A8A8A">+;</text>
+<text x="114.0" y="438.0" textLength="6.0" fill="#FFB547">@</text>
+<text x="402.0" y="438.0" textLength="114.0" fill="#FFB547">. . . . . . . . . .</text>
+<text x="828.0" y="438.0" textLength="12.0" fill="#8A8A8A">$x</text>
+<text x="1140.0" y="438.0" textLength="12.0" fill="#8A8A8A">+;</text>
+<text x="408.0" y="448.0" textLength="102.0" fill="#FFB547">. . . . . . . . .</text>
+<text x="828.0" y="448.0" textLength="12.0" fill="#8A8A8A">$x</text>
+<text x="1140.0" y="448.0" textLength="12.0" fill="#8A8A8A">+;</text>
+<text x="402.0" y="458.0" textLength="114.0" fill="#FFB547">. . . . . . . . . .</text>
+<text x="828.0" y="458.0" textLength="12.0" fill="#8A8A8A">$x</text>
+<text x="1140.0" y="458.0" textLength="12.0" fill="#8A8A8A">+;</text>
+<text x="114.0" y="468.0" textLength="666.0" fill="#8A8A8A">. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .</text>
+<text x="828.0" y="468.0" textLength="324.0" fill="#8A8A8A">:================================================;;;;:</text>
+</g>
+<text x="76.3" y="472.0" textLength="21.7" font-size="18" font-weight="400" fill="#B4B4B4">0¢</text>
+<text x="65.5" y="372.0" textLength="32.5" font-size="18" font-weight="400" fill="#B4B4B4">25¢</text>
+<text x="65.5" y="272.0" textLength="32.5" font-size="18" font-weight="400" fill="#B4B4B4">50¢</text>
+<text x="65.5" y="172.0" textLength="32.5" font-size="18" font-weight="400" fill="#B4B4B4">75¢</text>
+<text x="54.7" y="72.0" textLength="43.3" font-size="18" font-weight="400" fill="#B4B4B4">100¢</text>
+<text x="65.2" y="500.0" textLength="97.5" font-size="18" font-weight="400" fill="#B4B4B4">60 s left</text>
+<text x="231.7" y="500.0" textLength="97.5" font-size="18" font-weight="400" fill="#B4B4B4">45 s left</text>
+<text x="398.2" y="500.0" textLength="97.5" font-size="18" font-weight="400" fill="#B4B4B4">30 s left</text>
+<text x="564.7" y="500.0" textLength="97.5" font-size="18" font-weight="400" fill="#B4B4B4">15 s left</text>
+<text x="725.8" y="500.0" textLength="54.2" font-size="18" font-weight="400" fill="#B4B4B4">close</text>
+<text x="114.0" y="534.0" textLength="368.4" font-size="18" font-weight="400" fill="#B4B4B4">Illustrative path, not market data</text>
+<text x="406.6" y="48.0" textLength="132.4" font-size="20" font-weight="700" fill="#FFB547">10 s window</text>
+<text x="890.0" y="104.0" textLength="120.4" font-size="20" font-weight="700" fill="#FFFFFF">Fair value</text>
+<text x="852.0" y="133.0" textLength="281.7" font-size="18" font-weight="400" fill="#B4B4B4">from the settlement model,</text>
+<text x="852.0" y="159.0" textLength="205.9" font-size="18" font-weight="400" fill="#B4B4B4">leads the book here</text>
+<text x="890.0" y="202.0" textLength="120.4" font-size="20" font-weight="700" fill="#FFFFFF">Ask for Up</text>
+<text x="852.0" y="231.0" textLength="216.7" font-size="18" font-weight="400" fill="#B4B4B4">crossing 50¢ opens a</text>
+<text x="852.0" y="257.0" textLength="227.6" font-size="18" font-weight="400" fill="#B4B4B4">window of ten seconds</text>
+<text x="890.0" y="300.0" textLength="36.1" font-size="20" font-weight="700" fill="#FFFFFF">Buy</text>
+<text x="852.0" y="329.0" textLength="227.6" font-size="18" font-weight="400" fill="#B4B4B4">only while fair value</text>
+<text x="852.0" y="355.0" textLength="270.9" font-size="18" font-weight="400" fill="#B4B4B4">beats ask plus fee by 2¢,</text>
+<text x="852.0" y="381.0" textLength="249.2" font-size="18" font-weight="400" fill="#B4B4B4">at most twice, at least</text>
+<text x="852.0" y="407.0" textLength="97.5" font-size="18" font-weight="400" fill="#B4B4B4">3 s apart</text>
+</g></svg>
