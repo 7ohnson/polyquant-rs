@@ -1,6 +1,12 @@
+//! REST client. Market data needs no signature; portfolio endpoints do.
+//!
+//! The same client sends orders, so it is strict about where a request goes: https unless the host is a
+//! loopback IP, no redirects, and with a key no proxy from the environment either. Without a key the usual
+//! `HTTPS_PROXY` applies.
+
 use crate::sign::Signer;
 use crate::API;
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use serde_json::Value;
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,246 +20,95 @@ pub struct Rest {
     auth: Option<(String, Arc<Signer>)>,
     min_interval: Duration,
     last: Arc<Mutex<Option<Instant>>>,
-    pin: Option<(String, u16)>,
-    tap: Option<Tap>,
 }
 
-#[derive(Debug, Clone)]
-pub struct TapRecord {
-    pub method: String,
-    pub path: String,
-    pub query: Vec<(String, String)>,
-    pub req_body: Option<String>,
-    pub status: Option<u16>,
-    pub body: String,
-    pub error: Option<String>,
-    pub t_send: f64,
-    pub t_recv: f64,
-}
-
-pub type Tap = Arc<dyn Fn(&TapRecord) + Send + Sync>;
-
-fn wall_now() -> f64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs_f64())
-        .unwrap_or(0.0)
-}
-
-pub const REST_PATHS: &[&str] = &[""];
-pub const WS_PATHS: &[&str] = &["/trade-api/ws/v2"];
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StrictUrl {
-    pub scheme: String,
-    pub host: String,
-    pub port: u16,
-    pub loopback: bool,
-}
-
-pub fn strict_url(raw: &str, paths: &[&str]) -> std::result::Result<StrictUrl, String> {
-    if raw.is_empty() {
-        return Err("地址为空".into());
-    }
-    if let Some(c) = raw.chars().find(|c| {
-        !c.is_ascii()
-            || c.is_ascii_whitespace()
-            || c.is_ascii_control()
-            || matches!(c, '\\' | '@' | '%' | '?' | '#')
-    }) {
-        return Err(format!("地址含不许的字符 {c:?}"));
-    }
-    if raw.contains("..") {
-        return Err("地址含 ..".into());
-    }
-    let Some((scheme, rest)) = raw.split_once("://") else {
-        return Err("地址缺协议(scheme://)".into());
-    };
-    let scheme = scheme.to_ascii_lowercase();
-    if !matches!(scheme.as_str(), "http" | "https" | "ws" | "wss") {
-        return Err(format!("协议 {scheme} 不许(只许 http / https / ws / wss)"));
-    }
-    let (auth, raw_path) = match rest.find('/') {
-        Some(i) => (&rest[..i], &rest[i..]),
-        None => (rest, ""),
-    };
-    let url = reqwest::Url::parse(raw).map_err(|e| format!("地址解析失败:{e}"))?;
-    if !url.username().is_empty() || url.password().is_some() {
-        return Err("地址不许带用户信息".into());
-    }
-    if url.query().is_some() || url.fragment().is_some() {
-        return Err("地址不许带 query / fragment".into());
-    }
-    let host_raw = url.host_str().ok_or("地址没有主机")?.to_string();
-    let (raw_host, raw_port) = if auth.starts_with('[') {
-        let end = auth.find(']').ok_or("IPv6 主机缺 ]")?;
-        let tail = &auth[end + 1..];
-        let port = match tail.strip_prefix(':') {
-            Some(p) => Some(p),
-            None if tail.is_empty() => None,
-            None => return Err(format!("主机 {host_raw} 之后有多余字符")),
-        };
-        (&auth[..=end], port)
-    } else {
-        match auth.split_once(':') {
-            Some((h, p)) => (h, Some(p)),
-            None => (auth, None),
-        }
-    };
-    if raw_host.to_ascii_lowercase() != host_raw {
-        return Err(format!(
-            "主机写法与解析结果({host_raw})不一致(十进制 / 八进制 / 短写 IP 等一律拒)"
-        ));
-    }
-    if host_raw.is_empty() || host_raw.ends_with('.') || host_raw.contains("..") {
-        return Err(format!("主机 {host_raw} 不许(空、末尾点)"));
-    }
-    if host_raw.split('.').any(|l| l.starts_with("xn--")) {
-        return Err(format!("主机 {host_raw} 不许(国际化域名)"));
-    }
-    let port = url
-        .port_or_known_default()
-        .ok_or_else(|| format!("主机 {host_raw} 没有端口"))?;
-    if let Some(p) = raw_port {
-        if p != port.to_string() {
-            return Err(format!("主机 {host_raw} 的端口写法不规范"));
-        }
-    }
-    let path = url.path().trim_end_matches('/');
-    if raw_path.trim_end_matches('/') != path || !paths.contains(&path) {
-        return Err(format!("主机 {host_raw} 之后的路径不许(只许 {paths:?})"));
-    }
-    let host = host_raw
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .to_string();
+/// Check a configured URL: exactly `scheme://host[:port]` plus `path`, encrypted unless the host is a
+/// loopback IP literal. `localhost` does not count as loopback because the resolver decides where it points.
+pub fn check_url(raw: &str, path: &str) -> Result<reqwest::Url> {
+    // The URL parser turns `\` into `/`, which lets a string look like a different host than it is.
+    ensure!(!raw.contains('\\'), "URL must not contain a backslash");
+    let u = reqwest::Url::parse(raw).context("bad URL")?;
+    let host = u.host_str().context("URL has no host")?;
+    ensure!(
+        u.username().is_empty() && u.password().is_none(),
+        "URL must not contain credentials (host {host})"
+    );
+    ensure!(
+        u.path().trim_end_matches('/') == path && u.query().is_none() && u.fragment().is_none(),
+        "URL for host {host} must have the path '{path}' and nothing after it"
+    );
     let loopback = host
+        .trim_matches(['[', ']'])
         .parse::<std::net::IpAddr>()
         .is_ok_and(|ip| ip.is_loopback());
-    Ok(StrictUrl {
-        scheme,
-        host,
-        port,
-        loopback,
-    })
+    match u.scheme() {
+        "https" | "wss" => {}
+        "http" | "ws" if loopback => {}
+        s => bail!("{s}:// is not allowed for host {host}, use https:// or wss://"),
+    }
+    Ok(u)
 }
 
 impl Rest {
-    pub fn new_strict(base: &str, auth: Option<(String, Arc<Signer>)>) -> Result<Self> {
-        let s = strict_url(base, REST_PATHS).map_err(|e| anyhow::anyhow!("REST 基址:{e}"))?;
-        anyhow::ensure!(
-            matches!(s.scheme.as_str(), "http" | "https"),
-            "REST 基址只许 http / https"
-        );
-        anyhow::ensure!(
-            s.loopback || s.scheme == "https",
-            "REST 基址:非回环地址只许 https(主机 {})",
-            s.host
-        );
-        let http = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
-            .timeout(Duration::from_secs(10))
-            .connect_timeout(Duration::from_secs(5))
-            .pool_idle_timeout(Duration::from_secs(90))
-            .tcp_keepalive(Duration::from_secs(30))
-            .tcp_nodelay(true)
-            .user_agent("polyquant-kalshi-rs/0.1")
-            .build()?;
-        Ok(Rest {
-            http,
-            base: base.trim_end_matches('/').to_string(),
-            auth,
-            min_interval: Duration::from_millis(250),
-            last: Arc::new(Mutex::new(None)),
-            pin: Some((s.host, s.port)),
-            tap: None,
-        })
-    }
-
-    pub fn pinned(&self) -> Option<(&str, u16)> {
-        self.pin.as_ref().map(|(h, p)| (h.as_str(), *p))
-    }
-
-    fn check_pin(&self, url: &str) -> std::result::Result<(), String> {
-        let Some((h, p)) = &self.pin else {
-            return Ok(());
-        };
-        if url.contains("..")
-            || url.chars().any(|c| {
-                !c.is_ascii()
-                    || c.is_ascii_whitespace()
-                    || c.is_ascii_control()
-                    || matches!(c, '\\' | '@' | '#')
-            })
-        {
-            return Err("请求路径含不许的字符,请求没有发出".into());
-        }
-        let u = reqwest::Url::parse(url).map_err(|e| format!("请求地址解析失败:{e}"))?;
-        let host = u
-            .host_str()
-            .unwrap_or("")
-            .trim_start_matches('[')
-            .trim_end_matches(']');
-        if host != h || u.port_or_known_default() != Some(*p) || !u.username().is_empty() {
-            return Err(format!(
-                "请求主机 {host} 与钉住的 {h}:{p} 不符,请求没有发出"
-            ));
-        }
-        Ok(())
-    }
-
+    /// `base` is `https://host[:port]` without `/trade-api/v2`. `auth` is (key id, signer).
     pub fn new(base: &str, auth: Option<(String, Arc<Signer>)>) -> Result<Self> {
-        let mut b = reqwest::Client::builder();
-        if base.contains("://127.0.0.1") || base.contains("://localhost") {
-            b = b.no_proxy();
+        let url = check_url(base, "")?;
+        ensure!(
+            url.scheme().starts_with("http"),
+            "REST base must be https://"
+        );
+        let mut http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+        if auth.is_some() || url.scheme() == "http" {
+            http = http.no_proxy();
         }
-        let http = b
+        let http = http
             .timeout(Duration::from_secs(10))
             .connect_timeout(Duration::from_secs(5))
             .pool_idle_timeout(Duration::from_secs(90))
             .tcp_keepalive(Duration::from_secs(30))
             .tcp_nodelay(true)
-            .user_agent("polyquant-kalshi-rs/0.1")
+            .user_agent(concat!("polyquant/", env!("CARGO_PKG_VERSION")))
             .build()?;
         Ok(Rest {
             http,
-            base: base.trim_end_matches('/').to_string(),
+            base: url.as_str().trim_end_matches('/').to_string(),
             auth,
             min_interval: Duration::from_millis(250),
             last: Arc::new(Mutex::new(None)),
-            pin: None,
-            tap: None,
         })
     }
 
-    pub fn with_tap(mut self, tap: Tap) -> Self {
-        self.tap = Some(tap);
-        self
-    }
-
+    /// Minimum spacing of the `get*` calls of this client and its clones. Default 250 ms.
     pub fn with_min_interval(mut self, d: Duration) -> Self {
         self.min_interval = d;
         self
     }
 
+    pub fn has_auth(&self) -> bool {
+        self.auth.is_some()
+    }
+
+    /// Base URL without `/trade-api/v2`.
+    pub fn base(&self) -> &str {
+        &self.base
+    }
+
     async fn pace(&self) {
         let mut last = self.last.lock().await;
         if let Some(t) = *last {
-            let at = t + self.min_interval;
-            if at > Instant::now() {
-                tokio::time::sleep_until(at).await;
-            }
+            tokio::time::sleep_until(t + self.min_interval).await;
         }
         *last = Some(Instant::now());
     }
 
+    /// Paced GET of `API + path`, with auth headers when `signed`.
     pub async fn get(&self, path: &str, query: &[(&str, &str)], signed: bool) -> Result<Value> {
         self.get_opt(path, query, signed, false)
             .await?
             .context("unexpected 404")
     }
 
+    /// Like [`Rest::get`]; with `missing_ok` a 404 is `None`.
     pub async fn get_opt(
         &self,
         path: &str,
@@ -263,14 +118,10 @@ impl Rest {
     ) -> Result<Option<Value>> {
         self.pace().await;
         let full = format!("{API}{path}");
-        let url = format!("{}{}", self.base, full);
-        if let Err(e) = self.check_pin(&url) {
-            bail!("GET {}: {e}", path.chars().take(80).collect::<String>());
-        }
-        let mut req = self.http.get(url).query(query);
+        let mut req = self.http.get(format!("{}{full}", self.base)).query(query);
         if signed {
             let Some((kid, signer)) = &self.auth else {
-                bail!("该接口需要鉴权,但未配置 key");
+                bail!("GET {path} needs an API key and none is configured");
             };
             for (k, v) in signer.auth_headers(kid, "GET", &full) {
                 req = req.header(k, v);
@@ -279,7 +130,7 @@ impl Rest {
         let r = req.send().await.with_context(|| format!("GET {path}"))?;
         let st = r.status();
         if st.as_u16() == 429 {
-            bail!("REST 429 限速");
+            bail!("GET {path}: HTTP 429 rate limited");
         }
         if missing_ok && st.as_u16() == 404 {
             return Ok(None);
@@ -287,12 +138,12 @@ impl Rest {
         if !st.is_success() {
             let body = r.text().await.unwrap_or_default();
             let hint = if st.as_u16() == 401 {
-                "(签名/key id/环境不匹配或时钟偏差)"
+                " (signature, key id or environment mismatch, or clock skew)"
             } else {
                 ""
             };
             bail!(
-                "GET {path} HTTP {}{hint}: {}",
+                "GET {path}: HTTP {}{hint}: {}",
                 st.as_u16(),
                 body.chars().take(160).collect::<String>()
             );
@@ -300,13 +151,14 @@ impl Rest {
         Ok(Some(r.json().await?))
     }
 
-    fn markets_of(v: Value) -> Vec<Value> {
-        match v.get("markets") {
-            Some(Value::Array(a)) => a.clone(),
+    fn markets_of(mut v: Value) -> Vec<Value> {
+        match v.get_mut("markets").map(Value::take) {
+            Some(Value::Array(a)) => a,
             _ => Vec::new(),
         }
     }
 
+    /// One market, or `None` while it does not exist yet.
     pub async fn market(&self, ticker: &str) -> Result<Option<Value>> {
         Ok(self
             .get_opt(&format!("/markets/{ticker}"), &[], false, true)
@@ -314,6 +166,7 @@ impl Rest {
             .and_then(|v| v.get("market").cloned()))
     }
 
+    /// Markets closing within [min, max] in any status; the caller filters.
     pub async fn window_markets(
         &self,
         series: &str,
@@ -330,22 +183,37 @@ impl Rest {
         Ok(Self::markets_of(self.get("/markets", &q, false).await?))
     }
 
-    pub async fn open_markets(&self, series: &str) -> Result<Vec<Value>> {
+    async fn by_status(&self, series: &str, status: &str) -> Result<Vec<Value>> {
         let q = [
             ("series_ticker", series),
-            ("status", "open"),
+            ("status", status),
             ("limit", "20"),
         ];
         Ok(Self::markets_of(self.get("/markets", &q, false).await?))
     }
 
+    pub async fn open_markets(&self, series: &str) -> Result<Vec<Value>> {
+        self.by_status(series, "open").await
+    }
+
     pub async fn settled_markets(&self, series: &str) -> Result<Vec<Value>> {
-        let q = [
-            ("series_ticker", series),
-            ("status", "settled"),
-            ("limit", "20"),
-        ];
-        Ok(Self::markets_of(self.get("/markets", &q, false).await?))
+        self.by_status(series, "settled").await
+    }
+
+    /// Full books of several markets as (ticker, `orderbook_fp` object).
+    pub async fn orderbooks(&self, tickers: &[String]) -> Result<Vec<(String, Value)>> {
+        let q: Vec<(&str, &str)> = tickers.iter().map(|t| ("tickers", t.as_str())).collect();
+        let mut v = self.get("/markets/orderbooks", &q, false).await?;
+        let Some(Value::Array(rows)) = v.get_mut("orderbooks").map(Value::take) else {
+            bail!("GET /markets/orderbooks: no 'orderbooks' array in the answer");
+        };
+        Ok(rows
+            .into_iter()
+            .filter_map(|mut r| {
+                let t = r.get("ticker")?.as_str()?.to_string();
+                Some((t, r.get_mut("orderbook_fp")?.take()))
+            })
+            .collect())
     }
 
     pub async fn exchange_status(&self) -> Result<Value> {
@@ -356,14 +224,15 @@ impl Rest {
         self.get("/portfolio/balance", &[], true).await
     }
 
-    pub fn has_auth(&self) -> bool {
-        self.auth.is_some()
-    }
-
-    pub fn base(&self) -> &str {
-        &self.base
-    }
-
+    /// Signed request for the order layer.
+    ///
+    /// - Not paced: the caller owns rate limiting, and waiting here would age the signature.
+    /// - Any HTTP status comes back as `Ok`, including 429 and 5xx; the caller classifies it. `Err` means the
+    ///   transport failed, and only [`SendErrorKind::NotSent`] proves that nothing reached the exchange.
+    /// - A 3xx is an `Err`: the first host has already seen the request, so its fate is unknown.
+    /// - `timeout` covers everything from connect to the last body byte.
+    ///
+    /// Error text never contains request headers.
     pub async fn send_signed(
         &self,
         method: &str,
@@ -372,96 +241,27 @@ impl Rest {
         body: Option<&[u8]>,
         timeout: Duration,
     ) -> std::result::Result<RawResponse, SendError> {
-        if self.auth.is_none() {
-            return Err(SendError {
-                kind: SendErrorKind::NotSent,
-                msg: "未配置 key,请求没有发出".into(),
-            });
-        }
-        self.send_tapped(method, path, query, body, timeout, true)
-            .await
-    }
-
-    pub async fn send_public(
-        &self,
-        path: &str,
-        query: &[(&str, &str)],
-        timeout: Duration,
-    ) -> std::result::Result<RawResponse, SendError> {
-        self.send_tapped("GET", path, query, None, timeout, false)
-            .await
-    }
-
-    async fn send_tapped(
-        &self,
-        method: &str,
-        path: &str,
-        query: &[(&str, &str)],
-        body: Option<&[u8]>,
-        timeout: Duration,
-        signed: bool,
-    ) -> std::result::Result<RawResponse, SendError> {
-        let t_send = wall_now();
-        let r = self
-            .send_inner(method, path, query, body, timeout, signed)
-            .await;
-        if let Some(tap) = &self.tap {
-            let rec = TapRecord {
-                method: method.to_string(),
-                path: format!("{API}{path}"),
-                query: query
-                    .iter()
-                    .map(|(k, v)| (k.to_string(), v.to_string()))
-                    .collect(),
-                req_body: body.map(|b| String::from_utf8_lossy(b).into_owned()),
-                status: r.as_ref().ok().map(|x| x.status),
-                body: r.as_ref().map(|x| x.text.clone()).unwrap_or_default(),
-                error: r.as_ref().err().map(|e| e.to_string()),
-                t_send,
-                t_recv: wall_now(),
-            };
-            tap(&rec);
-        }
-        r
-    }
-
-    async fn send_inner(
-        &self,
-        method: &str,
-        path: &str,
-        query: &[(&str, &str)],
-        body: Option<&[u8]>,
-        timeout: Duration,
-        signed: bool,
-    ) -> std::result::Result<RawResponse, SendError> {
-        let m = reqwest::Method::from_bytes(method.as_bytes()).map_err(|_| SendError {
+        let not_sent = |msg: String| SendError {
             kind: SendErrorKind::NotSent,
-            msg: format!("非法方法 {method},请求没有发出"),
-        })?;
+            msg,
+        };
+        let Some((kid, signer)) = &self.auth else {
+            return Err(not_sent("no API key configured, request not sent".into()));
+        };
+        let m = reqwest::Method::from_bytes(method.as_bytes())
+            .map_err(|_| not_sent(format!("bad method {method}, request not sent")))?;
         let full = format!("{API}{path}");
-        let url = format!("{}{}", self.base, full);
-        if let Err(e) = self.check_pin(&url) {
-            return Err(SendError {
-                kind: SendErrorKind::NotSent,
-                msg: format!("{method}: {e}"),
-            });
-        }
-        let mut req = self.http.request(m, url).timeout(timeout);
+        let mut req = self
+            .http
+            .request(m, format!("{}{full}", self.base))
+            .timeout(timeout)
+            .header("Content-Type", "application/json");
         if !query.is_empty() {
             req = req.query(query);
         }
-        if signed {
-            let Some((kid, signer)) = &self.auth else {
-                return Err(SendError {
-                    kind: SendErrorKind::NotSent,
-                    msg: "未配置 key,请求没有发出".into(),
-                });
-            };
-            for (k, v) in signer.auth_headers(kid, method, &full) {
-                req = req.header(k, v);
-            }
+        for (k, v) in signer.auth_headers(kid, method, &full) {
+            req = req.header(k, v);
         }
-        req = req.header("Content-Type", "application/json");
         if let Some(b) = body {
             req = req.body(b.to_vec());
         }
@@ -470,10 +270,10 @@ impl Rest {
             .await
             .map_err(|e| SendError::from_reqwest(method, path, &e))?;
         let status = r.status().as_u16();
-        if self.pin.is_some() && (300..400).contains(&status) {
+        if (300..400).contains(&status) {
             return Err(SendError {
                 kind: SendErrorKind::Other,
-                msg: format!("{method} {path}: HTTP {status} 重定向,不跟随"),
+                msg: format!("{method} {path}: HTTP {status} redirect not followed"),
             });
         }
         let retry_after = r
@@ -493,6 +293,7 @@ impl Rest {
     }
 }
 
+/// Answer to [`Rest::send_signed`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RawResponse {
     pub status: u16,
@@ -500,11 +301,13 @@ pub struct RawResponse {
     pub text: String,
 }
 
+/// `NotSent` proves the request never left. After any other kind the exchange may have processed it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SendErrorKind {
     NotSent,
     Timeout,
     Connect,
+    /// Headers arrived but the body did not complete.
     Body,
     Other,
 }
@@ -538,6 +341,7 @@ impl SendError {
         } else {
             SendErrorKind::Other
         };
+        // reqwest prints only the URL; its source names the actual cause.
         let mut msg = format!("{method} {path}: {e}");
         if let Some(src) = std::error::Error::source(e) {
             msg.push_str(&format!(" ({src})"));

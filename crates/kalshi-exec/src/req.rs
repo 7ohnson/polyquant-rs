@@ -1,187 +1,80 @@
-use kalshi_core::pyfmt::py_round_n;
-use kalshi_journal::{py_json_dumps, PyNum};
-use serde_json::{Map, Value};
+//! Turning an intent into a request: checks, client order id, body.
+
+use market::{Action, OrderIntent, Side};
+use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Side {
-    Up,
-    Down,
+/// The ticker and order id become part of a URL path.
+pub(crate) fn path_safe(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        && s != "."
+        && s != ".."
 }
 
-impl Side {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Side::Up => "Up",
-            Side::Down => "Down",
+/// Why this intent must not be sent at all; `None` if it is fine.
+pub fn problem(it: &OrderIntent) -> Option<String> {
+    if it.id.is_empty() {
+        return Some("empty order id".into());
+    }
+    if !path_safe(&it.market) {
+        return Some(format!("bad ticker {:?}", it.market));
+    }
+    if it.shares == 0 {
+        return Some("zero contracts".into());
+    }
+    if !(0.01..=0.99).contains(&it.limit) {
+        return Some(format!("limit {} is outside [0.01, 0.99]", it.limit));
+    }
+    // The body carries four decimals. Rounding a finer limit would change what was asked for.
+    if ((it.limit * 1e4).round() - it.limit * 1e4).abs() > 1e-6 {
+        return Some(format!("limit {} has more than four decimals", it.limit));
+    }
+    if !it.ts.is_finite() {
+        return Some("decision time is not a number".into());
+    }
+    None
+}
+
+/// Most a fill can cost, fee included. Cost plus fee grows with the price, so the limit is the worst case;
+/// the cent covers fee rounding. A sell costs nothing.
+pub fn worst_cost(it: &OrderIntent, fee_rate: f64) -> f64 {
+    match it.action {
+        Action::Buy => {
+            f64::from(it.shares) * (it.limit + fee_rate * it.limit * (1.0 - it.limit)) + 0.01
         }
+        Action::Sell => 0.0,
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Action {
-    Buy,
-    Sell,
-}
-
-impl Action {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Action::Buy => "buy",
-            Action::Sell => "sell",
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct OrderReq {
-    pub intent: String,
-    pub ticker: String,
-    pub side: Side,
-    pub action: Action,
-    pub shares: PyNum,
-    pub limit: f64,
-    pub tier: String,
-    pub coin: String,
-    pub close_ts: f64,
-    pub ts: f64,
-    pub decision: Map<String, Value>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InvalidReq(pub String);
-
-impl std::fmt::Display for InvalidReq {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "下单请求不合格: {}", self.0)
-    }
-}
-
-impl std::error::Error for InvalidReq {}
-
-pub const CORE_KEYS: [&str; 10] = [
-    "intent", "ticker", "coin", "side", "action", "tier", "shares", "limit", "ts", "close_ts",
-];
-
-pub const MAX_SHARES: f64 = 1_000_000.0;
-
-fn ticker_ok(t: &str) -> bool {
-    !t.is_empty()
-        && t.len() <= 128
-        && t.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
-}
-
-impl OrderReq {
-    pub fn validate(&self) -> Result<(), InvalidReq> {
-        let bad = |m: String| Err(InvalidReq(m));
-        if self.intent.is_empty() {
-            return bad("意图号为空".into());
-        }
-        if !ticker_ok(&self.ticker) {
-            return bad(format!("ticker 不合格: {:?}", self.ticker));
-        }
-        if self.tier.is_empty() {
-            return bad("档名为空".into());
-        }
-        let n = self.shares.as_f64();
-        if !n.is_finite() || n <= 0.0 || n > MAX_SHARES {
-            return bad(format!("张数 {n} 不在 (0, {MAX_SHARES}]"));
-        }
-        if ((n * 100.0).round() - n * 100.0).abs() > 1e-6 {
-            return bad(format!("张数 {n} 不是 0.01 的整数倍"));
-        }
-        let p = self.limit;
-        if !p.is_finite() || !(0.01..=0.99).contains(&p) {
-            return bad(format!("限价 {p} 不在 [0.01, 0.99]"));
-        }
-        if ((p * 1e4).round() - p * 1e4).abs() > 1e-6 {
-            return bad(format!("限价 {p} 超过四位小数"));
-        }
-        if !self.ts.is_finite() || !self.close_ts.is_finite() {
-            return bad("决策时刻或收盘时刻非有限".into());
-        }
-        if let Some(k) = self
-            .decision
-            .keys()
-            .find(|k| CORE_KEYS.contains(&k.as_str()))
-        {
-            return bad(format!("决策 JSON 的键 {k} 与固定键重名"));
-        }
-        Ok(())
-    }
-
-    pub fn intent_json(&self) -> Map<String, Value> {
-        let mut m = Map::new();
-        m.insert("intent".into(), Value::String(self.intent.clone()));
-        m.insert("ticker".into(), Value::String(self.ticker.clone()));
-        m.insert("coin".into(), Value::String(self.coin.clone()));
-        m.insert("side".into(), Value::String(self.side.as_str().into()));
-        m.insert("action".into(), Value::String(self.action.as_str().into()));
-        m.insert("tier".into(), Value::String(self.tier.clone()));
-        m.insert(
-            "shares".into(),
-            match self.shares {
-                PyNum::Int(i) => Value::from(i),
-                PyNum::Float(x) => Value::from(x),
-            },
-        );
-        m.insert("limit".into(), Value::from(self.limit));
-        m.insert("ts".into(), Value::from(self.ts));
-        m.insert("close_ts".into(), Value::from(self.close_ts));
-        for (k, v) in &self.decision {
-            m.insert(k.clone(), v.clone());
-        }
-        m
-    }
-
-    pub fn client_order_id(&self) -> String {
-        client_order_id(&self.intent)
-    }
-
-    pub fn body(&self) -> Vec<u8> {
-        order_body(
-            &self.ticker,
-            self.side,
-            self.action,
-            self.shares.as_f64(),
-            self.limit,
-            &self.client_order_id(),
-        )
-    }
-}
-
-const NAMESPACE_URL: [u8; 16] = [
+/// RFC 4122 namespace for URLs.
+const NAMESPACE: [u8; 16] = [
     0x6b, 0xa7, 0xb8, 0x11, 0x9d, 0xad, 0x11, 0xd1, 0x80, 0xb4, 0x00, 0xc0, 0x4f, 0xd4, 0x30, 0xc8,
 ];
 
+/// Version 5 UUID of the intent id. Deterministic, so an order can be found at the exchange after a crash
+/// and the exchange itself refuses a second order with the same id.
 pub fn client_order_id(intent: &str) -> String {
     let mut h = Sha1::new();
-    h.update(NAMESPACE_URL);
+    h.update(NAMESPACE);
     h.update(intent.as_bytes());
-    let d = h.finalize();
-    let mut b = [0u8; 16];
-    b.copy_from_slice(&d[..16]);
+    let mut b = h.finalize();
     b[6] = (b[6] & 0x0f) | 0x50;
     b[8] = (b[8] & 0x3f) | 0x80;
-    let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    let x: String = b[..16].iter().map(|v| format!("{v:02x}")).collect();
     format!(
         "{}-{}-{}-{}-{}",
-        &hex[0..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..32]
+        &x[..8],
+        &x[8..12],
+        &x[12..16],
+        &x[16..20],
+        &x[20..]
     )
 }
 
-pub fn yes_price(side: Side, limit: f64) -> f64 {
-    match side {
-        Side::Up => limit,
-        Side::Down => py_round_n(1.0 - limit, 4),
-    }
-}
-
+/// The book is quoted in YES prices: buying NO is an ask, selling NO is a bid.
 pub fn book_side(side: Side, action: Action) -> &'static str {
     match (action, side) {
         (Action::Buy, Side::Up) | (Action::Sell, Side::Down) => "bid",
@@ -189,34 +82,136 @@ pub fn book_side(side: Side, action: Action) -> &'static str {
     }
 }
 
-pub fn order_body(
-    ticker: &str,
-    side: Side,
-    action: Action,
-    shares: f64,
-    limit: f64,
-    client_id: &str,
-) -> Vec<u8> {
-    let mut m = Map::new();
-    m.insert("ticker".into(), Value::String(ticker.into()));
-    m.insert("client_order_id".into(), Value::String(client_id.into()));
-    m.insert("side".into(), Value::String(book_side(side, action).into()));
-    m.insert("count".into(), Value::String(format!("{shares:.2}")));
-    m.insert(
-        "price".into(),
-        Value::String(format!("{:.4}", yes_price(side, limit))),
-    );
-    m.insert(
-        "time_in_force".into(),
-        Value::String("immediate_or_cancel".into()),
-    );
-    m.insert(
-        "self_trade_prevention_type".into(),
-        Value::String("taker_at_cross".into()),
-    );
-    m.insert("cancel_order_on_pause".into(), Value::Bool(true));
-    if action == Action::Sell {
-        m.insert("reduce_only".into(), Value::Bool(true));
+/// Convert between a side's own price and the YES price (the same operation both ways).
+pub fn flip_price(side: Side, px: f64) -> f64 {
+    match side {
+        Side::Up => px,
+        Side::Down => market::round_px(1.0 - px),
     }
-    py_json_dumps(&Value::Object(m)).into_bytes()
+}
+
+pub fn order_body(it: &OrderIntent) -> Value {
+    let mut b = json!({
+        "ticker": it.market,
+        "client_order_id": client_order_id(&it.id),
+        "side": book_side(it.side, it.action),
+        "count": format!("{}.00", it.shares),
+        "price": format!("{:.4}", flip_price(it.side, it.limit)),
+        "time_in_force": "immediate_or_cancel",
+        "self_trade_prevention_type": "taker_at_cross",
+        "cancel_order_on_pause": true,
+    });
+    if it.action == Action::Sell {
+        b["reduce_only"] = json!(true);
+    }
+    b
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn intent(side: Side, action: Action, limit: f64) -> OrderIntent {
+        OrderIntent {
+            id: "a".into(),
+            market: "KXBTC15M-TEST-15".into(),
+            asset: "BTC".into(),
+            close_ts: 900,
+            side,
+            action,
+            shares: 50,
+            limit,
+            ts: 0.0,
+            rule: "r".into(),
+            fair: 0.5,
+        }
+    }
+
+    #[test]
+    fn client_id_is_a_standard_uuid5() {
+        assert_eq!(
+            client_order_id("https://example.com/"),
+            "dd2c1780-811a-5296-81c5-178a0ef488bc"
+        );
+        assert_ne!(client_order_id("a"), client_order_id("b"));
+    }
+
+    #[test]
+    fn body_prices_are_yes_prices() {
+        for (side, action, limit, book, price) in [
+            (Side::Up, Action::Buy, 0.81, "bid", "0.8100"),
+            (Side::Down, Action::Buy, 0.76, "ask", "0.2400"),
+            (Side::Up, Action::Sell, 0.4325, "ask", "0.4325"),
+            (Side::Down, Action::Sell, 0.1, "bid", "0.9000"),
+        ] {
+            let b = order_body(&intent(side, action, limit));
+            assert_eq!(
+                (b["side"].as_str(), b["price"].as_str()),
+                (Some(book), Some(price))
+            );
+            assert_eq!(b["count"], "50.00");
+            assert_eq!(b["time_in_force"], "immediate_or_cancel");
+            // A sell may only close what is held.
+            assert_eq!(b.get("reduce_only").is_some(), action == Action::Sell);
+        }
+    }
+
+    #[test]
+    fn bad_intents_are_named() {
+        let ok = intent(Side::Up, Action::Buy, 0.5);
+        assert_eq!(problem(&ok), None);
+        let bad = [
+            OrderIntent {
+                id: String::new(),
+                ..ok.clone()
+            },
+            OrderIntent {
+                market: "../x".into(),
+                ..ok.clone()
+            },
+            OrderIntent {
+                market: "..".into(),
+                ..ok.clone()
+            },
+            OrderIntent {
+                shares: 0,
+                ..ok.clone()
+            },
+            OrderIntent {
+                limit: 0.0,
+                ..ok.clone()
+            },
+            OrderIntent {
+                limit: 1.0,
+                ..ok.clone()
+            },
+            OrderIntent {
+                limit: f64::NAN,
+                ..ok.clone()
+            },
+            OrderIntent {
+                limit: 0.50001,
+                ..ok.clone()
+            },
+            OrderIntent {
+                ts: f64::INFINITY,
+                ..ok
+            },
+        ];
+        for it in bad {
+            assert!(problem(&it).is_some(), "{it:?}");
+        }
+    }
+
+    #[test]
+    fn the_cap_covers_any_fill_up_to_the_limit() {
+        let it = intent(Side::Up, Action::Buy, 0.8);
+        let cap = worst_cost(&it, 0.07);
+        for c in 1..=80 {
+            let p = f64::from(c) / 100.0;
+            let fee = (0.07 * 50.0 * p * (1.0 - p) * 100.0).ceil() / 100.0;
+            assert!(50.0 * p + fee <= cap, "{p}");
+        }
+        assert_eq!(worst_cost(&intent(Side::Up, Action::Sell, 0.8), 0.07), 0.0);
+    }
 }

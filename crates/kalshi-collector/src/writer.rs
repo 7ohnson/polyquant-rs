@@ -1,9 +1,15 @@
+//! Gzip output. The event loop only appends lines to a memory buffer; once a second the buffer goes to a
+//! background thread that compresses and writes, so disk latency never delays the socket. The thread flushes
+//! every `flush_s` seconds, which bounds what a crash can lose and can leave a truncated last line.
+
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -20,6 +26,7 @@ enum WMsg {
         stream: usize,
         reply: Sender<()>,
     },
+    /// Needed because every `GzWriter` holds a sender, so the channel never closes by itself.
     Shutdown,
 }
 
@@ -29,23 +36,35 @@ struct StreamState {
     last_flush: Instant,
 }
 
+/// The background thread, shared by all streams.
 pub struct WriterThread {
     tx: Option<Sender<WMsg>>,
     handle: Option<JoinHandle<()>>,
+    errors: Arc<AtomicU64>,
 }
 
 impl WriterThread {
     pub fn spawn(flush_s: f64, level: u32) -> Self {
         let (tx, rx) = mpsc::channel();
         let flush = Duration::from_secs_f64(flush_s.max(0.0));
+        let errors = Arc::new(AtomicU64::new(0));
         let handle = std::thread::Builder::new()
             .name("kalshi-writer".into())
-            .spawn(move || writer_main(rx, flush, level))
+            .spawn({
+                let errors = errors.clone();
+                move || writer_main(rx, flush, level, &errors)
+            })
             .expect("spawn writer thread");
         WriterThread {
             tx: Some(tx),
             handle: Some(handle),
+            errors,
         }
+    }
+
+    /// Failed opens, writes and flushes since start.
+    pub fn errors(&self) -> u64 {
+        self.errors.load(Ordering::Relaxed)
     }
 
     fn sender(&self) -> Sender<WMsg> {
@@ -68,10 +87,10 @@ impl WriterThread {
             buf: Vec::with_capacity(1 << 16),
             buf_lines: 0,
             buf_path: None,
-            lines: 0,
         }
     }
 
+    /// Flush every stream and wait for it.
     pub fn flush_all(&self) {
         if let Some(tx) = &self.tx {
             let (rtx, rrx) = mpsc::channel();
@@ -108,16 +127,15 @@ fn open_enc(p: &PathBuf, level: u32) -> std::io::Result<GzEncoder<BufWriter<File
     ))
 }
 
-fn finish(st: &mut StreamState) {
-    if let Some(e) = st.enc.take() {
-        if let Ok(mut w) = e.finish() {
-            let _ = w.flush();
-        }
-    }
+fn finish(st: &mut StreamState) -> std::io::Result<()> {
     st.path = None;
+    match st.enc.take() {
+        Some(e) => e.finish()?.flush(),
+        None => Ok(()),
+    }
 }
 
-fn writer_main(rx: Receiver<WMsg>, flush: Duration, level: u32) {
+fn writer_main(rx: Receiver<WMsg>, flush: Duration, level: u32, errors: &AtomicU64) {
     let mut streams: Vec<StreamState> = Vec::new();
     let get = |streams: &mut Vec<StreamState>, i: usize| {
         while streams.len() <= i {
@@ -128,7 +146,15 @@ fn writer_main(rx: Receiver<WMsg>, flush: Duration, level: u32) {
             });
         }
     };
-    let mut errs = 0u64;
+    // Logged at powers of two, so a full disk does not flood the log.
+    let check = |what: &str, r: std::io::Result<()>| {
+        if let Err(e) = r {
+            let n = errors.fetch_add(1, Ordering::Relaxed) + 1;
+            if n.is_power_of_two() {
+                tracing::error!("{what} failed: {e} ({n} write errors so far)");
+            }
+        }
+    };
     while let Ok(m) = rx.recv() {
         match m {
             WMsg::Data {
@@ -139,7 +165,7 @@ fn writer_main(rx: Receiver<WMsg>, flush: Duration, level: u32) {
                 get(&mut streams, stream);
                 let st = &mut streams[stream];
                 if st.path.as_ref() != Some(&path) {
-                    finish(st);
+                    check("closing the previous file", finish(st));
                     match open_enc(&path, level) {
                         Ok(e) => {
                             st.enc = Some(e);
@@ -147,26 +173,15 @@ fn writer_main(rx: Receiver<WMsg>, flush: Duration, level: u32) {
                             st.last_flush = Instant::now();
                         }
                         Err(e) => {
-                            errs += 1;
-                            if errs.is_power_of_two() {
-                                tracing::error!(
-                                    "打开 {} 失败: {e}(累计 {errs} 次)",
-                                    path.display()
-                                );
-                            }
+                            check(&format!("opening {}", path.display()), Err(e));
                             continue;
                         }
                     }
                 }
                 if let Some(enc) = st.enc.as_mut() {
-                    if let Err(e) = enc.write_all(&bytes) {
-                        errs += 1;
-                        if errs.is_power_of_two() {
-                            tracing::error!("写盘失败: {e}(累计 {errs} 次)");
-                        }
-                    }
+                    check("write", enc.write_all(&bytes));
                     if st.last_flush.elapsed() >= flush {
-                        let _ = enc.flush();
+                        check("flush", enc.flush());
                         st.last_flush = Instant::now();
                     }
                 }
@@ -174,7 +189,7 @@ fn writer_main(rx: Receiver<WMsg>, flush: Duration, level: u32) {
             WMsg::Flush { reply } => {
                 for st in streams.iter_mut() {
                     if let Some(e) = st.enc.as_mut() {
-                        let _ = e.flush();
+                        check("flush", e.flush());
                         st.last_flush = Instant::now();
                     }
                 }
@@ -182,7 +197,7 @@ fn writer_main(rx: Receiver<WMsg>, flush: Duration, level: u32) {
             }
             WMsg::Close { stream, reply } => {
                 if stream < streams.len() {
-                    finish(&mut streams[stream]);
+                    check("close", finish(&mut streams[stream]));
                 }
                 let _ = reply.send(());
             }
@@ -190,10 +205,11 @@ fn writer_main(rx: Receiver<WMsg>, flush: Duration, level: u32) {
         }
     }
     for st in streams.iter_mut() {
-        finish(st);
+        check("close", finish(st));
     }
 }
 
+/// Front end of one stream: format a line into the buffer returned by `begin`, then call `end`.
 pub struct GzWriter {
     stream: usize,
     tx: Sender<WMsg>,
@@ -204,10 +220,10 @@ pub struct GzWriter {
     buf: Vec<u8>,
     buf_lines: usize,
     buf_path: Option<PathBuf>,
-    pub lines: u64,
 }
 
-pub const MAX_BUF: usize = 20000;
+/// Hand over early when a burst fills the buffer.
+const MAX_BUF: usize = 20000;
 
 impl GzWriter {
     #[inline]
@@ -223,7 +239,6 @@ impl GzWriter {
 
     #[inline]
     pub fn end(&mut self) {
-        self.lines += 1;
         self.buf_lines += 1;
         if self.buf_lines >= MAX_BUF {
             self.drain();
@@ -235,6 +250,7 @@ impl GzWriter {
         self.end();
     }
 
+    /// Hand the buffered lines to the thread without waiting.
     pub fn drain(&mut self) {
         if self.buf.is_empty() {
             return;
@@ -252,10 +268,7 @@ impl GzWriter {
         });
     }
 
-    pub fn pending_bytes(&self) -> usize {
-        self.buf.len()
-    }
-
+    /// Drain, write the gzip trailer and wait.
     pub fn close(&mut self) {
         self.drain();
         let (rtx, rrx) = mpsc::channel();
@@ -291,9 +304,9 @@ mod tests {
         );
         w.write(b"a\n", 3600.0 * 10.0 + 1.0);
         w.write(b"b\n", 3600.0 * 10.0 + 2.0);
-        w.write(b"c\n", 3600.0 * 11.0);
+        w.write(b"c\n", 3600.0 * 11.0); // next hour, new file
         w.close();
-        w.write(b"d\n", 3600.0 * 11.0 + 5.0);
+        w.write(b"d\n", 3600.0 * 11.0 + 5.0); // after a close: a new gzip member
         w.close();
         wt.join();
         let read = |n: &str| {

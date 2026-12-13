@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1010" viewBox="0 0 1200 1010" role="img" aria-labelledby="t d">
+<title id="t">Architecture</title>
+<desc id="d">Two exchanges feed two venue crates. Both produce the same Event type, which flows through strategy, risk and one of three gateways into the ledger. The bot crate drives every layer.</desc>
+<rect x="0" y="0" width="1200" height="1010" rx="24" fill="#0D1320"/>
+<rect x="48" y="40" width="406" height="84" rx="14" fill="#0D1320" stroke="#3DDBA4" stroke-width="2" stroke-dasharray="7 7"/>
+<text x="74" y="76" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="25" font-weight="700" fill="#3DDBA4" text-anchor="start">Kalshi</text>
+<text x="74" y="105" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9AA8BF" text-anchor="start">REST and signed WebSocket</text>
+<rect x="478" y="40" width="406" height="84" rx="14" fill="#0D1320" stroke="#6C9BFF" stroke-width="2" stroke-dasharray="7 7"/>
+<text x="504" y="76" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="25" font-weight="700" fill="#6C9BFF" text-anchor="start">Polymarket</text>
+<text x="504" y="105" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9AA8BF" text-anchor="start">Gamma, order books, index stream</text>
+<path d="M251 124L251 162" fill="none" stroke="#3DDBA4" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M251.0 162.0L256.3 152.3L245.7 152.3Z" fill="#3DDBA4"/>
+<path d="M681 124L681 162" fill="none" stroke="#6C9BFF" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M681.0 162.0L686.3 152.3L675.7 152.3Z" fill="#6C9BFF"/>
+<rect x="48" y="164" width="406" height="104" rx="14" fill="#151E30" stroke="#2A3752" stroke-width="2"/>
+<rect x="48" y="180" width="6" height="72" rx="3" fill="#3DDBA4"/>
+<text x="74" y="202" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="25" font-weight="700" fill="#EAF0F8" text-anchor="start">kalshi-core</text>
+<text x="74" y="233" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9AA8BF" text-anchor="start">books, index, strikes, results</text>
+<rect x="478" y="164" width="406" height="104" rx="14" fill="#151E30" stroke="#2A3752" stroke-width="2"/>
+<rect x="478" y="180" width="6" height="72" rx="3" fill="#6C9BFF"/>
+<text x="504" y="202" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="25" font-weight="700" fill="#EAF0F8" text-anchor="start">poly-core</text>
+<text x="504" y="233" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9AA8BF" text-anchor="start">books, index, order signing</text>
+<path d="M251.0 268V292Q251.0 304 263.0 304H466.0" fill="none" stroke="#2A3752" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M681.0 268V292Q681.0 304 669.0 304H466.0" fill="none" stroke="#2A3752" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M466 304L466 346" fill="none" stroke="#2A3752" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M466.0 346.0L471.3 336.3L460.7 336.3Z" fill="#2A3752"/>
+<rect x="416.5" y="287" width="99" height="38" rx="19" fill="#0D1320" stroke="#FFB547" stroke-width="2"/>
+<text x="466" y="313" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="20" font-weight="600" fill="#FFB547" text-anchor="middle">Event</text>
+<rect x="48" y="348" width="836" height="132" rx="14" fill="#151E30" stroke="#2A3752" stroke-width="2"/>
+<rect x="48" y="364" width="6" height="100" rx="3" fill="#FFB547"/>
+<text x="74" y="386" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="25" font-weight="700" fill="#EAF0F8" text-anchor="start">strategy</text>
+<text x="74" y="417" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9AA8BF" text-anchor="start">fair value of the settlement average, then the trading rules</text>
+<text x="74" y="444" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9AA8BF" text-anchor="start">no network, no clock, no disk: the same input gives the same decision</text>
+<path d="M466 480L466 540" fill="none" stroke="#2A3752" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M466.0 540.0L471.3 530.3L460.7 530.3Z" fill="#2A3752"/>
+<rect x="378.7" y="489" width="174.6" height="38" rx="19" fill="#0D1320" stroke="#FFB547" stroke-width="2"/>
+<text x="466" y="515" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="20" font-weight="600" fill="#FFB547" text-anchor="middle">OrderIntent</text>
+<rect x="48" y="542" width="836" height="104" rx="14" fill="#151E30" stroke="#2A3752" stroke-width="2"/>
+<rect x="48" y="558" width="6" height="72" rx="3" fill="#FFB547"/>
+<text x="74" y="580" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="25" font-weight="700" fill="#EAF0F8" text-anchor="start">risk</text>
+<text x="74" y="611" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9AA8BF" text-anchor="start">order size, exposure, daily loss, total loss, stale data, time left</text>
+<path d="M466 646L466 674" fill="none" stroke="#2A3752" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M179.33333333333334 716V702Q179.33333333333334 690 191.33333333333334 690H740.6666666666667Q752.6666666666667 690 752.6666666666667 702V716" fill="none" stroke="#2A3752" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M466 690L466 716" fill="none" stroke="#2A3752" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="366.1" y="657" width="199.8" height="38" rx="19" fill="#0D1320" stroke="#FFB547" stroke-width="2"/>
+<text x="466" y="683" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="20" font-weight="600" fill="#FFB547" text-anchor="middle">trait Gateway</text>
+<path d="M179.3 726.0L184.6 716.3L174.1 716.3Z" fill="#2A3752"/>
+<path d="M466.0 726.0L471.3 716.3L460.7 716.3Z" fill="#2A3752"/>
+<path d="M752.7 726.0L757.9 716.3L747.4 716.3Z" fill="#2A3752"/>
+<rect x="48" y="728" width="262.667" height="104" rx="14" fill="#151E30" stroke="#2A3752" stroke-width="2"/>
+<rect x="48" y="744" width="6" height="72" rx="3" fill="#9AA8BF"/>
+<text x="74" y="766" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="25" font-weight="700" fill="#EAF0F8" text-anchor="start">paper</text>
+<text x="74" y="797" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9AA8BF" text-anchor="start">simulated fills</text>
+<rect x="334.667" y="728" width="262.667" height="104" rx="14" fill="#151E30" stroke="#2A3752" stroke-width="2"/>
+<rect x="334.667" y="744" width="6" height="72" rx="3" fill="#3DDBA4"/>
+<text x="360.667" y="766" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="25" font-weight="700" fill="#EAF0F8" text-anchor="start">kalshi-exec</text>
+<text x="360.667" y="797" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9AA8BF" text-anchor="start">orders on Kalshi</text>
+<rect x="621.333" y="728" width="262.667" height="104" rx="14" fill="#151E30" stroke="#2A3752" stroke-width="2"/>
+<rect x="621.333" y="744" width="6" height="72" rx="3" fill="#6C9BFF"/>
+<text x="647.333" y="766" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="25" font-weight="700" fill="#EAF0F8" text-anchor="start">poly-exec</text>
+<text x="647.333" y="797" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9AA8BF" text-anchor="start">orders on Polymarket</text>
+<path d="M179.333 832L179.333 858" fill="none" stroke="#2A3752" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M179.3 858.0L184.6 848.3L174.1 848.3Z" fill="#2A3752"/>
+<path d="M466 832L466 858" fill="none" stroke="#2A3752" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M466.0 858.0L471.3 848.3L460.7 848.3Z" fill="#2A3752"/>
+<path d="M752.667 832L752.667 858" fill="none" stroke="#2A3752" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M752.7 858.0L757.9 848.3L747.4 848.3Z" fill="#2A3752"/>
+<rect x="48" y="860" width="836" height="104" rx="14" fill="#151E30" stroke="#2A3752" stroke-width="2"/>
+<rect x="48" y="876" width="6" height="72" rx="3" fill="#FFB547"/>
+<text x="74" y="898" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="25" font-weight="700" fill="#EAF0F8" text-anchor="start">journal</text>
+<text x="74" y="929" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9AA8BF" text-anchor="start">SQLite ledger: orders are written here before they are sent</text>
+<rect x="920" y="164" width="232" height="800" rx="14" fill="#151E30" stroke="#2A3752" stroke-width="2"/>
+<text x="944" y="204" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="25" font-weight="700" fill="#EAF0F8" text-anchor="start">bot</text>
+<text x="944" y="238" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9AA8BF" text-anchor="start">One loop drives</text>
+<text x="944" y="265" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9AA8BF" text-anchor="start">every layer, once</text>
+<text x="944" y="292" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9AA8BF" text-anchor="start">a second.</text>
+<rect x="940" y="350" width="192" height="100" rx="10" fill="#0D1320" stroke="#2A3752" stroke-width="2"/>
+<text x="958" y="384" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="22" font-weight="700" fill="#EAF0F8" text-anchor="start">replay</text>
+<text x="958" y="410" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="400" fill="#9AA8BF" text-anchor="start">events come from</text>
+<text x="958" y="434" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="400" fill="#9AA8BF" text-anchor="start">a tape</text>
+<rect x="940" y="466" width="192" height="100" rx="10" fill="#0D1320" stroke="#2A3752" stroke-width="2"/>
+<text x="958" y="500" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="22" font-weight="700" fill="#EAF0F8" text-anchor="start">paper</text>
+<text x="958" y="526" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="400" fill="#9AA8BF" text-anchor="start">live events,</text>
+<text x="958" y="550" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="400" fill="#9AA8BF" text-anchor="start">simulated fills</text>
+<rect x="940" y="582" width="192" height="100" rx="10" fill="#0D1320" stroke="#2A3752" stroke-width="2"/>
+<text x="958" y="616" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="22" font-weight="700" fill="#EAF0F8" text-anchor="start">live</text>
+<text x="958" y="642" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="400" fill="#9AA8BF" text-anchor="start">live events,</text>
+<text x="958" y="666" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="400" fill="#9AA8BF" text-anchor="start">real orders</text>
+<path d="M944 716L1128 716" fill="none" stroke="#2A3752" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="944" y="752" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="22" font-weight="700" fill="#FFB547" text-anchor="start">tape</text>
+<text x="944" y="784" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="400" fill="#9AA8BF" text-anchor="start">Every event can be</text>
+<text x="944" y="811" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="400" fill="#9AA8BF" text-anchor="start">recorded. Replaying</text>
+<text x="944" y="838" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="400" fill="#9AA8BF" text-anchor="start">the file gives the</text>
+<text x="944" y="865" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="400" fill="#9AA8BF" text-anchor="start">same decisions as</text>
+<text x="944" y="892" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="400" fill="#9AA8BF" text-anchor="start">the live run.</text>
+</svg>

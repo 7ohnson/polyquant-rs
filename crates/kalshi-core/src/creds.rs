@@ -1,50 +1,75 @@
-use crate::sign::Signer;
-use anyhow::{bail, Context, Result};
-use std::collections::HashMap;
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+//! Credentials come from one env file, never from process environment variables, which leak into child
+//! processes and crash reports:
+//!
+//! ```text
+//! KALSHI_API_KEY_ID=...                  # key id shown by the exchange
+//! KALSHI_PRIVATE_KEY_PATH=kalshi.pem     # relative to this file, or absolute, or ~/...
+//! KALSHI_ENV=demo                        # optional: "prod" or "demo", the side that issued the key
+//! ```
+//!
+//! Both files must be mode 0600. Under systemd, `LoadCredential=kalshi.env:...` and
+//! `LoadCredential=kalshi.pem:...` work without further settings: the env file is then found in
+//! `$CREDENTIALS_DIRECTORY`.
 
+use crate::sign::Signer;
+use anyhow::{bail, ensure, Context, Result};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// No `Debug` on purpose, see [`Signer`].
+#[derive(Clone)]
 pub struct Credentials {
     pub key_id: String,
-    pub signer: Signer,
-    pub env: String,
+    pub signer: Arc<Signer>,
+    /// `KALSHI_ENV` when the file states it.
+    pub env: Option<String>,
 }
 
 impl Credentials {
+    /// Last four characters, enough to tell keys apart in a log.
     pub fn key_id_tail(&self) -> &str {
         let n = self.key_id.len();
         self.key_id.get(n.saturating_sub(4)..).unwrap_or("")
     }
-}
 
-impl std::fmt::Debug for Credentials {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "Credentials(env={}, key_id=...{}, {:?})",
-            self.env,
-            self.key_id_tail(),
-            self.signer
-        )
-    }
-}
-
-pub fn default_env_files() -> Vec<PathBuf> {
-    let mut v = vec![PathBuf::from("/etc/polyquant/secrets/kalshi.env")];
-    if let Some(h) = std::env::var_os("HOME") {
-        v.push(PathBuf::from(h).join(".config/polyquant/kalshi.env"));
-    }
-    v
-}
-
-pub fn expand_user(p: &str) -> PathBuf {
-    if let Some(rest) = p.strip_prefix("~/") {
-        if let Some(h) = std::env::var_os("HOME") {
-            return PathBuf::from(h).join(rest);
+    /// Refuse to use a key against an environment its file does not name.
+    pub fn check_env(&self, env: &str) -> Result<()> {
+        match &self.env {
+            Some(e) if e != env => {
+                bail!("credentials file is for KALSHI_ENV={e}, but {env} was requested")
+            }
+            _ => Ok(()),
         }
     }
-    PathBuf::from(p)
+}
+
+/// systemd mounts `LoadCredential` files below this directory with mode 0440.
+#[cfg(unix)]
+const CREDENTIAL_DIR: &str = "/run/credentials/";
+
+/// Refuse a secret that group or others can access. systemd credentials may be group readable, because
+/// systemd itself sets that mode and restricts the directory to the service.
+#[cfg(unix)]
+pub fn check_mode(p: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(p)
+        .with_context(|| format!("cannot read {}", p.display()))?
+        .permissions()
+        .mode()
+        & 0o7777;
+    let real = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let forbidden = if real.starts_with(CREDENTIAL_DIR) {
+        0o007
+    } else {
+        0o077
+    };
+    ensure!(
+        mode & forbidden == 0,
+        "refusing {}: mode is {mode:04o}, run chmod 600 on it",
+        p.display()
+    );
+    Ok(())
 }
 
 #[cfg(not(unix))]
@@ -52,113 +77,62 @@ pub fn check_mode(_p: &Path) -> Result<()> {
     Ok(())
 }
 
-#[cfg(unix)]
-pub fn check_mode(p: &Path) -> Result<()> {
-    let mode = std::fs::metadata(p)
-        .with_context(|| format!("无法读取 {}", p.display()))?
-        .permissions()
-        .mode()
-        & 0o7777;
-    let real = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    if real.starts_with(CREDENTIAL_DIR) {
-        if mode & 0o007 != 0 {
-            bail!(
-                "[拒绝] {} 权限为 0o{:o}(凭据目录要求 other 位为 0)",
-                p.display(),
-                mode
-            );
-        }
-        return Ok(());
-    }
-    if mode & 0o077 != 0 {
-        bail!(
-            "[拒绝] {} 权限为 0o{:o},请 chmod 600 {}",
-            p.display(),
-            mode,
-            p.display()
-        );
-    }
-    Ok(())
-}
-
-pub const CREDENTIAL_DIR: &str = "/run/credentials/";
-
-pub fn parse_env_text(text: &str) -> HashMap<String, String> {
-    let mut cfg = HashMap::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        if let Some((k, v)) = line.split_once('=') {
-            let v = v.trim().trim_matches('"').trim_matches('\'');
-            cfg.insert(k.trim().to_string(), v.to_string());
-        }
-    }
-    cfg
+fn parse_env_text(text: &str) -> HashMap<&str, &str> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| l.split_once('='))
+        .map(|(k, v)| (k.trim(), v.trim().trim_matches('"').trim_matches('\'')))
+        .filter(|(_, v)| !v.is_empty())
+        .collect()
 }
 
 pub fn load_signer(path: &Path) -> Result<Signer> {
     check_mode(path)?;
     let pem = std::fs::read_to_string(path)
-        .with_context(|| format!("无法读取私钥 {}", path.display()))?;
+        .with_context(|| format!("cannot read private key {}", path.display()))?;
     Signer::from_pem(&pem)
 }
 
-pub fn load_credentials(
-    env_file: Option<&Path>,
-    env_override: Option<&str>,
-    key_file: Option<&Path>,
-) -> Result<Credentials> {
-    let files: Vec<PathBuf> = match env_file {
-        Some(f) => vec![f.to_path_buf()],
-        None => default_env_files(),
+/// Load from `env_file`, or from `$CREDENTIALS_DIRECTORY/kalshi.env` when `None`.
+pub fn load_credentials(env_file: Option<&Path>) -> Result<Credentials> {
+    let file = match env_file {
+        Some(f) => f.to_path_buf(),
+        None => {
+            let dir = std::env::var_os("CREDENTIALS_DIRECTORY").context(
+                "no credentials file given and $CREDENTIALS_DIRECTORY is not set (see LoadCredential in systemd.exec)",
+            )?;
+            PathBuf::from(dir).join("kalshi.env")
+        }
     };
-    let mut cfg: HashMap<String, String> = HashMap::new();
-    for f in files {
-        if !f.try_exists().unwrap_or(false) {
-            continue;
-        }
-        check_mode(&f)?;
-        cfg = parse_env_text(
-            &std::fs::read_to_string(&f).with_context(|| format!("无法读取 {}", f.display()))?,
+    check_mode(&file)?;
+    let text = std::fs::read_to_string(&file)
+        .with_context(|| format!("cannot read {}", file.display()))?;
+    let cfg = parse_env_text(&text);
+    let (Some(key_id), Some(key_path)) = (
+        cfg.get("KALSHI_API_KEY_ID"),
+        cfg.get("KALSHI_PRIVATE_KEY_PATH"),
+    ) else {
+        bail!(
+            "{} must set KALSHI_API_KEY_ID and KALSHI_PRIVATE_KEY_PATH",
+            file.display()
         );
-        break;
-    }
-    for k in ["KALSHI_KEY_ID", "KALSHI_PRIVATE_KEY_PATH", "KALSHI_ENV"] {
-        if cfg.get(k).is_none_or(|v| v.is_empty()) {
-            if let Ok(v) = std::env::var(k) {
-                if !v.is_empty() {
-                    cfg.insert(k.to_string(), v);
-                }
-            }
-        }
-    }
-    if let Some(k) = key_file {
-        cfg.insert(
-            "KALSHI_PRIVATE_KEY_PATH".into(),
-            k.to_string_lossy().into_owned(),
+    };
+    let env = cfg.get("KALSHI_ENV").map(|s| s.to_string());
+    if let Some(e) = &env {
+        ensure!(
+            crate::hosts(e).is_some(),
+            "KALSHI_ENV must be prod or demo, not {e}"
         );
     }
-    let key_id = cfg.get("KALSHI_KEY_ID").filter(|v| !v.is_empty()).cloned();
-    let key_path = cfg
-        .get("KALSHI_PRIVATE_KEY_PATH")
-        .filter(|v| !v.is_empty())
-        .cloned();
-    let (Some(key_id), Some(key_path)) = (key_id, key_path) else {
-        bail!("[缺配置] 需要 KALSHI_KEY_ID 与 KALSHI_PRIVATE_KEY_PATH(--env-file 或 /etc/polyquant/secrets/kalshi.env)");
+    let key_path = match (key_path.strip_prefix("~/"), std::env::var_os("HOME")) {
+        (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
+        // `join` keeps an absolute path as it is.
+        _ => file.parent().unwrap_or(Path::new("")).join(key_path),
     };
-    let env = env_override
-        .map(str::to_string)
-        .or_else(|| cfg.get("KALSHI_ENV").filter(|v| !v.is_empty()).cloned())
-        .unwrap_or_else(|| "prod".into());
-    if crate::hosts(&env).is_none() {
-        bail!("[配置错] KALSHI_ENV={env}");
-    }
-    let signer = load_signer(&expand_user(&key_path))?;
     Ok(Credentials {
-        key_id,
-        signer,
+        key_id: key_id.to_string(),
+        signer: Arc::new(load_signer(&key_path)?),
         env,
     })
 }

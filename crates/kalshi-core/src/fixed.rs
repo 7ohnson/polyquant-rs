@@ -1,11 +1,18 @@
+//! Fixed-point numbers. Prices are integers of 1e-4 dollars (the finest tick is 0.1 cent), quantities are
+//! integers of 0.01 contracts (`*_fp` fields carry two decimals), so applying thousands of deltas to a book
+//! accumulates no floating-point error.
+
 use serde::de::{self, Deserializer, Visitor};
 use serde::Deserialize;
 use std::borrow::Cow;
 use std::fmt;
 
+/// Price units per dollar.
 pub const PX_SCALE: i64 = 10_000;
+/// Quantity units per contract.
 pub const QTY_SCALE: i64 = 100;
 
+/// Decimal string times 10^digits, half away from zero beyond that precision. `None` when malformed.
 pub fn parse_fixed(s: &str, digits: u32) -> Option<i64> {
     let s = s.trim();
     let (neg, body) = match s.as_bytes().first()? {
@@ -24,6 +31,7 @@ pub fn parse_fixed(s: &str, digits: u32) -> Option<i64> {
         return None;
     }
     if body.contains(['e', 'E']) {
+        // Scientific notation is rare enough to take the float path.
         let v: f64 = s.parse().ok()?;
         return Some(f64_to_fixed(v, digits));
     }
@@ -65,6 +73,7 @@ pub fn f64_to_fixed(v: f64, digits: u32) -> i64 {
     (v * 10f64.powi(digits as i32)).round() as i64
 }
 
+/// A JSON field that may be a numeric string ("0.9600") or a number (96 / 0.96).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Num<'a> {
     Str(Cow<'a, str>),
@@ -73,6 +82,7 @@ pub enum Num<'a> {
 }
 
 impl Num<'_> {
+    /// Value times 10^digits. Strings are parsed exactly.
     pub fn fixed(&self, digits: u32) -> Option<i64> {
         match self {
             Num::Str(s) => parse_fixed(s, digits),
@@ -116,12 +126,14 @@ impl<'de: 'a, 'a> Deserialize<'de> for Num<'a> {
             fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
                 Ok(Num::F(v))
             }
-            fn visit_bool<E: de::Error>(self, v: bool) -> Result<Self::Value, E> {
-                Ok(Num::I(v as i64))
-            }
         }
         d.deserialize_any(V)
     }
+}
+
+/// Round to `n` decimals, exactly as the decimal expansion of the binary value rounds (ties to even).
+pub fn round_dp(x: f64, n: usize) -> f64 {
+    format!("{x:.n$}").parse().unwrap_or(x)
 }
 
 #[cfg(test)]
@@ -144,10 +156,17 @@ mod tests {
 
     #[test]
     fn num_any() {
-        let v: Vec<Num> = serde_json::from_str(r#"["0.96", 96, 0.5, true]"#).unwrap();
+        let v: Vec<Num> = serde_json::from_str(r#"["0.96", 96, 0.5]"#).unwrap();
         assert_eq!(v[0].fixed(4), Some(9600));
         assert_eq!(v[1].fixed(2), Some(9600));
         assert_eq!(v[2].fixed(4), Some(5000));
-        assert_eq!(v[3].as_f64(), Some(1.0));
+    }
+
+    #[test]
+    fn round_dp_uses_the_binary_value() {
+        assert_eq!(round_dp(1.0005, 3), 1.0); // the double is slightly below 1.0005
+        assert_eq!(round_dp(0.125, 2), 0.12);
+        assert_eq!(round_dp(60029.5, 4), 60029.5);
+        assert!(round_dp(f64::NAN, 2).is_nan());
     }
 }

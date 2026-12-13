@@ -1,0 +1,71 @@
+{
+  "assets": [
+    "BTC"
+  ],
+  "interval_min": 15,
+  "strategy": {
+    "fair": {
+      "window_s": 60,
+      "hold_s": 3.0,
+      "max_age_s": 3.0,
+      "sigma_min_s": 15,
+      "sigma_max_s": 60,
+      "sigma_long_s": 300,
+      "sigma_long_mult": 1.35,
+      "sigma_floor_bp": 0.1,
+      "q_min": 0.001,
+      "q_max": 0.999
+    },
+    "flip_follow": {
+      "flip_gap_s": 2,
+      "min_left_s": 7,
+      "max_left_s": 60,
+      "max_after_flip_s": 10,
+      "ask_min": 0.5,
+      "ask_max": 0.85,
+      "min_edge": 0.02,
+      "order_usd": 5.0,
+      "max_orders_per_market": 2,
+      "spacing_s": 3,
+      "walk": 0.05,
+      "limit_cap": 0.99
+    },
+    "midband": {
+      "min_left_s": 7,
+      "max_left_s": 57,
+      "min_fair": 0.8,
+      "ask_min": 0.7,
+      "ask_max": 0.9,
+      "walk": 0.06,
+      "limit_cap": 0.94,
+      "first_usd": 5.0,
+      "first_tries": 2,
+      "second_usd": 5.0,
+      "second_min_left_s": 20,
+      "second_max_left_s": 50,
+      "second_min_fair": 0.85,
+      "second_gap_s": 5.0,
+      "market_cap_usd": 12.0,
+      "stop_fair": 0.4,
+      "stop_confirm_s": 1,
+      "stop_walk": 0.05,
+      "stop_min_left_s": 3
+    }
+  },
+  "risk": {
+    "max_order_usd": 10.0,
+    "max_exposure_usd": 40.0,
+    "max_orders_per_day": 100,
+    "day_loss_stop_usd": -25.0,
+    "total_loss_halt_usd": -100.0,
+    "max_unknown_orders": 2,
+    "max_feed_silence_s": 2.0,
+    "max_book_age_s": 5.0,
+    "max_decision_age_s": 1.5,
+    "min_left_s": 5.0
+  },
+  "paper": {
+    "latency_ms": 250,
+    "balance_usd": 1000.0
+  }
+}

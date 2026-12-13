@@ -1,4 +1,7 @@
-use crate::pyfmt::py_round_n;
+//! CF Benchmarks index state (BRTI, ETHUSD_RTI, ...): latest value and 60-second average. Markets settle on
+//! that average, and the exchange publishes it only on the 1 Hz channel, so a local average backs it up.
+
+use crate::fixed::round_dp;
 use std::collections::{HashMap, VecDeque};
 
 pub const HIST_CAP: usize = 400;
@@ -7,6 +10,7 @@ pub const HIST_CAP: usize = 400;
 pub struct IndexState {
     pub px: Option<f64>,
     pub srv_ms: Option<i64>,
+    /// Local receive time, Unix seconds.
     pub recv: Option<f64>,
     pub ch: String,
     pub avg_srv: Option<f64>,
@@ -16,6 +20,7 @@ pub struct IndexState {
 #[derive(Debug, Clone, Default)]
 pub struct IndexTracker {
     pub state: HashMap<String, IndexState>,
+    /// (channel, index id) to [(server ms, or local ms when absent; value)]
     pub hist: HashMap<(String, String), VecDeque<(f64, f64)>>,
 }
 
@@ -53,6 +58,8 @@ impl IndexTracker {
         self.state.get(iid)
     }
 
+    /// 60-second average and where it came from: the server value if received within 5 s, else the local
+    /// average of the 1 Hz history, else of the 5 Hz history.
     pub fn avg60(&self, iid: &str, now: f64) -> (Option<f64>, Option<String>) {
         if let Some(cur) = self.state.get(iid) {
             if let Some(a) = cur.avg_srv {
@@ -71,7 +78,7 @@ impl IndexTracker {
                     .collect();
                 if !xs.is_empty() {
                     let avg = xs.iter().sum::<f64>() / xs.len() as f64;
-                    return (Some(py_round_n(avg, 4)), Some(format!("local_{ch}")));
+                    return (Some(round_dp(avg, 4)), Some(format!("local_{ch}")));
                 }
             }
         }

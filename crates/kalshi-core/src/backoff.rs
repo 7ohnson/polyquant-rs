@@ -1,3 +1,6 @@
+//! Exponential backoff: base * 2^n capped at `cap`, with 20% jitter so that many clients do not reconnect
+//! in step. A connection that lived at least `stable_s` resets it.
+
 #[derive(Debug, Clone)]
 pub struct Backoff {
     pub base: f64,
@@ -27,6 +30,7 @@ impl Backoff {
         }
     }
 
+    /// Seconds to wait. `rnd` is in [0, 1).
     pub fn next_with(&mut self, conn_lived_s: f64, rnd: f64) -> f64 {
         if conn_lived_s >= self.stable_s {
             self.n = 0;

@@ -1,0 +1,11 @@
+[package]
+name = "market"
+description = "Venue-neutral types: markets, books, events, order intents and the Gateway trait"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true

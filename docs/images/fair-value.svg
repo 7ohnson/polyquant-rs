@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="520" viewBox="0 0 1200 520" role="img" aria-labelledby="t d">
+<title id="t">Fair value of the settlement average</title>
+<desc id="d">Forty seconds of samples are known, twenty are open. The known ones lie above the strike, so a late dip below the strike barely moves the settlement average.</desc>
+<rect x="0" y="0" width="1200" height="520" rx="24" fill="#0D1320"/>
+<path d="M50 290L830 290" fill="none" stroke="#9AA8BF" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="3 9"/>
+<path d="M84.5 160.8L96.8 202.6L109.0 197.3L121.3 224.5L133.5 216.4L145.8 158.2L158.1 173.6L170.3 139.7L182.6 164.4L194.8 185.2L207.1 168.8L219.4 178.0L231.6 159.3L243.9 158.2L256.1 113.2L268.4 110.0L280.6 155.4L292.9 201.7L305.2 207.1L317.4 135.3L329.7 154.1L341.9 193.5L354.2 270.3L366.5 270.5L378.7 182.3L391.0 193.9L403.2 175.8L415.5 201.6L427.7 217.4L440.0 183.4L452.3 238.5L464.5 218.5L476.8 239.8L489.0 227.3L501.3 211.0L513.5 200.4L525.8 242.2L538.1 243.5L550.3 280.2L562.6 312.8L574.8 364.7L587.1 384.5L599.4 366.8" fill="none" stroke="#EAF0F8" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="84.5" cy="160.8" r="6" fill="#FFB547"/>
+<circle cx="96.8" cy="202.6" r="6" fill="#FFB547"/>
+<circle cx="109.0" cy="197.3" r="6" fill="#FFB547"/>
+<circle cx="121.3" cy="224.5" r="6" fill="#FFB547"/>
+<circle cx="133.5" cy="216.4" r="6" fill="#FFB547"/>
+<circle cx="145.8" cy="158.2" r="6" fill="#FFB547"/>
+<circle cx="158.1" cy="173.6" r="6" fill="#FFB547"/>
+<circle cx="170.3" cy="139.7" r="6" fill="#FFB547"/>
+<circle cx="182.6" cy="164.4" r="6" fill="#FFB547"/>
+<circle cx="194.8" cy="185.2" r="6" fill="#FFB547"/>
+<circle cx="207.1" cy="168.8" r="6" fill="#FFB547"/>
+<circle cx="219.4" cy="178.0" r="6" fill="#FFB547"/>
+<circle cx="231.6" cy="159.3" r="6" fill="#FFB547"/>
+<circle cx="243.9" cy="158.2" r="6" fill="#FFB547"/>
+<circle cx="256.1" cy="113.2" r="6" fill="#FFB547"/>
+<circle cx="268.4" cy="110.0" r="6" fill="#FFB547"/>
+<circle cx="280.6" cy="155.4" r="6" fill="#FFB547"/>
+<circle cx="292.9" cy="201.7" r="6" fill="#FFB547"/>
+<circle cx="305.2" cy="207.1" r="6" fill="#FFB547"/>
+<circle cx="317.4" cy="135.3" r="6" fill="#FFB547"/>
+<circle cx="329.7" cy="154.1" r="6" fill="#FFB547"/>
+<circle cx="341.9" cy="193.5" r="6" fill="#FFB547"/>
+<circle cx="354.2" cy="270.3" r="6" fill="#FFB547"/>
+<circle cx="366.5" cy="270.5" r="6" fill="#FFB547"/>
+<circle cx="378.7" cy="182.3" r="6" fill="#FFB547"/>
+<circle cx="391.0" cy="193.9" r="6" fill="#FFB547"/>
+<circle cx="403.2" cy="175.8" r="6" fill="#FFB547"/>
+<circle cx="415.5" cy="201.6" r="6" fill="#FFB547"/>
+<circle cx="427.7" cy="217.4" r="6" fill="#FFB547"/>
+<circle cx="440.0" cy="183.4" r="6" fill="#FFB547"/>
+<circle cx="452.3" cy="238.5" r="6" fill="#FFB547"/>
+<circle cx="464.5" cy="218.5" r="6" fill="#FFB547"/>
+<circle cx="476.8" cy="239.8" r="6" fill="#FFB547"/>
+<circle cx="489.0" cy="227.3" r="6" fill="#FFB547"/>
+<circle cx="501.3" cy="211.0" r="6" fill="#FFB547"/>
+<circle cx="513.5" cy="200.4" r="6" fill="#FFB547"/>
+<circle cx="525.8" cy="242.2" r="6" fill="#FFB547"/>
+<circle cx="538.1" cy="243.5" r="6" fill="#FFB547"/>
+<circle cx="550.3" cy="280.2" r="6" fill="#FFB547"/>
+<circle cx="562.6" cy="312.8" r="6" fill="#FFB547"/>
+<circle cx="574.8" cy="364.7" r="6" fill="#FFB547"/>
+<circle cx="587.1" cy="384.5" r="6" fill="#FFB547"/>
+<circle cx="599.4" cy="290.0" r="5" fill="#0D1320" stroke="#5A6B8E" stroke-width="2"/>
+<circle cx="611.6" cy="290.0" r="5" fill="#0D1320" stroke="#5A6B8E" stroke-width="2"/>
+<circle cx="623.9" cy="290.0" r="5" fill="#0D1320" stroke="#5A6B8E" stroke-width="2"/>
+<circle cx="636.1" cy="290.0" r="5" fill="#0D1320" stroke="#5A6B8E" stroke-width="2"/>
+<circle cx="648.4" cy="290.0" r="5" fill="#0D1320" stroke="#5A6B8E" stroke-width="2"/>
+<circle cx="660.6" cy="290.0" r="5" fill="#0D1320" stroke="#5A6B8E" stroke-width="2"/>
+<circle cx="672.9" cy="290.0" r="5" fill="#0D1320" stroke="#5A6B8E" stroke-width="2"/>
+<circle cx="685.2" cy="290.0" r="5" fill="#0D1320" stroke="#5A6B8E" stroke-width="2"/>
+<circle cx="697.4" cy="290.0" r="5" fill="#0D1320" stroke="#5A6B8E" stroke-width="2"/>
+<circle cx="709.7" cy="290.0" r="5" fill="#0D1320" stroke="#5A6B8E" stroke-width="2"/>
+<circle cx="721.9" cy="290.0" r="5" fill="#0D1320" stroke="#5A6B8E" stroke-width="2"/>
+<circle cx="734.2" cy="290.0" r="5" fill="#0D1320" stroke="#5A6B8E" stroke-width="2"/>
+<circle cx="746.5" cy="290.0" r="5" fill="#0D1320" stroke="#5A6B8E" stroke-width="2"/>
+<circle cx="758.7" cy="290.0" r="5" fill="#0D1320" stroke="#5A6B8E" stroke-width="2"/>
+<circle cx="771.0" cy="290.0" r="5" fill="#0D1320" stroke="#5A6B8E" stroke-width="2"/>
+<circle cx="783.2" cy="290.0" r="5" fill="#0D1320" stroke="#5A6B8E" stroke-width="2"/>
+<circle cx="795.5" cy="290.0" r="5" fill="#0D1320" stroke="#5A6B8E" stroke-width="2"/>
+<circle cx="807.7" cy="290.0" r="5" fill="#0D1320" stroke="#5A6B8E" stroke-width="2"/>
+<text x="60" y="320" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9AA8BF" text-anchor="start">strike</text>
+<path d="M599.355 70L599.355 440" fill="none" stroke="#EAF0F8" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="599.355" y="56" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="600" fill="#EAF0F8" text-anchor="middle">now</text>
+<path d="M60 253.644L820 253.644" fill="none" stroke="#FFB547" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="10 8"/>
+<text x="820" y="241.644" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="600" fill="#FFB547" text-anchor="end">projected average</text>
+<text x="329.677" y="480" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="22" font-weight="600" fill="#FFB547" text-anchor="middle">42 samples known</text>
+<text x="709.677" y="480" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="22" font-weight="600" fill="#9AA8BF" text-anchor="middle">18 open</text>
+<rect x="868" y="70" width="284" height="380" rx="14" fill="#151E30" stroke="#2A3752" stroke-width="2"/>
+<text x="892" y="114" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9AA8BF" text-anchor="start">Price now</text>
+<text x="892" y="146" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="24" font-weight="700" fill="#EAF0F8" text-anchor="start">below the strike</text>
+<text x="892" y="200" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9AA8BF" text-anchor="start">Projected average</text>
+<text x="892" y="232" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="24" font-weight="700" fill="#FFB547" text-anchor="start">above the strike</text>
+<text x="892" y="290" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9AA8BF" text-anchor="start">Chance that Up wins</text>
+<text x="892" y="356" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="62" font-weight="700" fill="#EAF0F8" text-anchor="start">88%</text>
+<text x="892" y="404" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="400" fill="#9AA8BF" text-anchor="start">A model that only looks</text>
+<text x="892" y="428" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="400" fill="#9AA8BF" text-anchor="start">at the price says below 50%.</text>
+</svg>

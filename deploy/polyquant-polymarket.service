@@ -1,0 +1,30 @@
+# The argument line lives in /etc/polyquant/polymarket.args, so that going from paper to live is a config change:
+#   ARGS=paper --venue polymarket --config /opt/polyquant/config/polymarket.json --record /opt/polyquant/data/tape
+[Unit]
+Description=polyquant on polymarket
+After=network-online.target time-sync.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=polyquant
+Group=polyquant
+WorkingDirectory=/opt/polyquant
+# Secrets stay root-owned 0600 on disk. systemd hands this unit a private read-only copy below %d.
+LoadCredential=polymarket.env:/etc/polyquant/secrets/polymarket.env
+EnvironmentFile=/etc/polyquant/polymarket.args
+ExecStart=/opt/polyquant/bin/polyquant $ARGS --env-file %d/polymarket.env
+Restart=always
+RestartSec=10
+KillSignal=SIGTERM
+TimeoutStopSec=30
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/opt/polyquant/data
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,20 @@
+[package]
+name = "poly-exec"
+description = "Polymarket order execution: idempotent submit, reconciliation, recovery, settlement"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+market.workspace = true
+poly-core.workspace = true
+journal.workspace = true
+rand.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+chrono.workspace = true

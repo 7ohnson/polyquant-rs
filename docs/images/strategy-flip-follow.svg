@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="560" viewBox="0 0 1200 560" role="img" aria-labelledby="t d">
+<title id="t">Flip-follow</title>
+<desc id="d">The market price of Up crosses fifty cents. For ten seconds the rule may buy the new favourite, as long as the ask plus fee stays at least two cents below fair value.</desc>
+<rect x="0" y="0" width="1200" height="560" rx="24" fill="#0D1320"/>
+<path d="M110 460L800 460" fill="none" stroke="#2A3752" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="98" y="467" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9AA8BF" text-anchor="end">0¢</text>
+<path d="M110 360L800 360" fill="none" stroke="#2A3752" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="98" y="367" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9AA8BF" text-anchor="end">25¢</text>
+<path d="M110 260L800 260" fill="none" stroke="#2A3752" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="98" y="267" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9AA8BF" text-anchor="end">50¢</text>
+<path d="M110 160L800 160" fill="none" stroke="#2A3752" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="98" y="167" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9AA8BF" text-anchor="end">75¢</text>
+<path d="M110 60L800 60" fill="none" stroke="#2A3752" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="98" y="67" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9AA8BF" text-anchor="end">100¢</text>
+<text x="110" y="494" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9AA8BF" text-anchor="middle">60 s left</text>
+<text x="282.5" y="494" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9AA8BF" text-anchor="middle">45 s left</text>
+<text x="455" y="494" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9AA8BF" text-anchor="middle">30 s left</text>
+<text x="627.5" y="494" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9AA8BF" text-anchor="middle">15 s left</text>
+<text x="800" y="494" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9AA8BF" text-anchor="end">close</text>
+<rect x="409" y="60" width="115" height="400" rx="0" fill="#FFB547" fill-opacity="0.13"/>
+<path d="M110.0 429.5L121.5 420.9L133.0 387.1L144.5 375.4L156.0 368.0L167.5 321.9L179.0 340.9L190.5 394.3L202.0 401.7L213.5 380.3L225.0 355.4L236.5 371.1L248.0 349.3L259.5 344.7L271.0 369.9L282.5 347.2L294.0 345.2L305.5 337.9L317.0 374.8L328.5 378.9L340.0 282.5L351.5 274.7L363.0 219.0L374.5 181.6L386.0 152.3L397.5 134.5L409.0 135.1L420.5 99.1L432.0 109.4L443.5 87.5L455.0 85.0L466.5 90.6L478.0 76.3L489.5 70.9L501.0 65.6L512.5 61.6L524.0 63.8L535.5 62.1L547.0 64.4L558.5 67.1L570.0 71.9L581.5 140.8L593.0 119.9L604.5 120.3L616.0 175.3L627.5 224.0L639.0 136.7L650.5 91.2L662.0 67.2L673.5 63.0L685.0 60.3L696.5 60.0L708.0 60.0L719.5 60.0L731.0 60.0L742.5 60.0L754.0 60.0L765.5 60.0L777.0 60.0L788.5 60.0" fill="none" stroke="#FFB547" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M110.0 401.7L121.5 401.7L133.0 401.7L144.5 401.7L156.0 401.7L167.5 394.4L179.0 365.3L190.5 355.3L202.0 348.9L213.5 309.2L225.0 325.5L236.5 371.5L248.0 377.8L259.5 359.4L271.0 338.0L282.5 351.5L294.0 332.8L305.5 328.9L317.0 350.5L328.5 331.0L340.0 329.3L351.5 323.0L363.0 354.7L374.5 358.2L386.0 275.3L397.5 268.6L409.0 220.8L420.5 188.6L432.0 163.4L443.5 148.1L455.0 148.6L466.5 117.7L478.0 126.5L489.5 107.7L501.0 105.5L512.5 110.3L524.0 98.1L535.5 93.4L547.0 88.8L558.5 85.4L570.0 87.3L581.5 85.8L593.0 87.8L604.5 90.1L616.0 94.3L627.5 153.5L639.0 135.5L650.5 135.8L662.0 183.1L673.5 225.0L685.0 150.0L696.5 110.9L708.0 90.2L719.5 86.6L731.0 84.3L742.5 84.0L754.0 84.0L765.5 84.0L777.0 84.0L788.5 84.0" fill="none" stroke="#6C9BFF" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M110 260L800 260" fill="none" stroke="#9AA8BF" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="4 8"/>
+<circle cx="409.0" cy="220.8" r="9" fill="#EAF0F8" stroke="#0D1320" stroke-width="3"/>
+<circle cx="443.5" cy="148.1" r="9" fill="#EAF0F8" stroke="#0D1320" stroke-width="3"/>
+<text x="413" y="50" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="600" fill="#FFB547" text-anchor="start">10 s window</text>
+<rect x="848" y="60" width="304" height="440" rx="14" fill="#151E30" stroke="#2A3752" stroke-width="2"/>
+<path d="M872 97L902 97" fill="none" stroke="#FFB547" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="918" y="104" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="21" font-weight="700" fill="#EAF0F8" text-anchor="start">Fair value</text>
+<text x="872" y="134" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="400" fill="#9AA8BF" text-anchor="start">from the settlement model,</text>
+<text x="872" y="161" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="400" fill="#9AA8BF" text-anchor="start">leads the book here</text>
+<path d="M872 203L902 203" fill="none" stroke="#6C9BFF" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="918" y="210" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="21" font-weight="700" fill="#EAF0F8" text-anchor="start">Ask for Up</text>
+<text x="872" y="240" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="400" fill="#9AA8BF" text-anchor="start">crossing 50¢ opens a window</text>
+<text x="872" y="267" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="400" fill="#9AA8BF" text-anchor="start">of ten seconds</text>
+<circle cx="887.0" cy="309.0" r="8" fill="#EAF0F8"/>
+<text x="918" y="316" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="21" font-weight="700" fill="#EAF0F8" text-anchor="start">Buy</text>
+<text x="872" y="346" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="400" fill="#9AA8BF" text-anchor="start">only while fair value beats</text>
+<text x="872" y="373" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="400" fill="#9AA8BF" text-anchor="start">ask plus fee by 2¢, twice</text>
+<text x="872" y="400" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="400" fill="#9AA8BF" text-anchor="start">at most, at least 3 s apart</text>
+<text x="110" y="530" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="18" font-weight="400" fill="#9AA8BF" text-anchor="start">Illustrative path, not market data</text>
+</svg>

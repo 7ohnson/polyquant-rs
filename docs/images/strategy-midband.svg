@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="560" viewBox="0 0 1200 560" role="img" aria-labelledby="t d">
+<title id="t">Midband</title>
+<desc id="d">The rule buys when the model is at least eighty percent sure and the ask is still between seventy and ninety cents, adds once, and sells everything if fair value falls below forty percent.</desc>
+<rect x="0" y="0" width="1200" height="560" rx="24" fill="#0D1320"/>
+<path d="M110 460L800 460" fill="none" stroke="#2A3752" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="98" y="467" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9AA8BF" text-anchor="end">0¢</text>
+<path d="M110 360L800 360" fill="none" stroke="#2A3752" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="98" y="367" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9AA8BF" text-anchor="end">25¢</text>
+<path d="M110 260L800 260" fill="none" stroke="#2A3752" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="98" y="267" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9AA8BF" text-anchor="end">50¢</text>
+<path d="M110 160L800 160" fill="none" stroke="#2A3752" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="98" y="167" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9AA8BF" text-anchor="end">75¢</text>
+<path d="M110 60L800 60" fill="none" stroke="#2A3752" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="98" y="67" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9AA8BF" text-anchor="end">100¢</text>
+<text x="110" y="494" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9AA8BF" text-anchor="middle">60 s left</text>
+<text x="282.5" y="494" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9AA8BF" text-anchor="middle">45 s left</text>
+<text x="455" y="494" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9AA8BF" text-anchor="middle">30 s left</text>
+<text x="627.5" y="494" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9AA8BF" text-anchor="middle">15 s left</text>
+<text x="800" y="494" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="400" fill="#9AA8BF" text-anchor="end">close</text>
+<rect x="110" y="100" width="690" height="80" rx="0" fill="#6C9BFF" fill-opacity="0.15"/>
+<text x="800" y="90" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="600" fill="#6C9BFF" text-anchor="end">ask between 70¢ and 90¢</text>
+<path d="M110 300L800 300" fill="none" stroke="#FF7A7A" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="8 8"/>
+<text x="800" y="290" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="600" fill="#FF7A7A" text-anchor="end">stop below 40%</text>
+<path d="M110.0 247.3L121.5 273.5L133.0 301.5L144.5 307.2L156.0 321.1L167.5 309.9L179.0 282.9L190.5 216.0L202.0 232.2L213.5 215.7L225.0 247.1L236.5 221.4L248.0 239.9L259.5 242.0L271.0 202.3L282.5 167.0L294.0 169.8L305.5 112.2L317.0 127.2L328.5 139.0L340.0 130.9L351.5 120.8L363.0 134.6L374.5 190.5L386.0 166.0L397.5 197.9L409.0 154.6L420.5 109.7L432.0 113.5L443.5 103.2L455.0 118.4L466.5 129.0L478.0 138.3L489.5 163.6L501.0 169.8L512.5 213.4L524.0 197.1L535.5 296.2L547.0 244.1L558.5 306.4L570.0 313.2L581.5 360.3L593.0 378.8L604.5 402.7L616.0 396.0L627.5 359.6L639.0 394.9L650.5 427.4L662.0 435.7L673.5 433.3L685.0 447.8L696.5 456.5L708.0 459.9L719.5 460.0L731.0 460.0L742.5 460.0L754.0 460.0L765.5 460.0L777.0 460.0L788.5 460.0" fill="none" stroke="#FFB547" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M110.0 248.8L121.5 248.8L133.0 248.8L144.5 271.9L156.0 296.5L167.5 301.6L179.0 313.8L190.5 303.9L202.0 280.2L213.5 221.3L225.0 235.6L236.5 221.0L248.0 248.7L259.5 226.0L271.0 242.4L282.5 244.2L294.0 209.3L305.5 178.1L317.0 180.6L328.5 129.9L340.0 143.2L351.5 153.5L363.0 146.4L374.5 137.5L386.0 149.6L397.5 198.9L409.0 177.2L420.5 205.3L432.0 167.2L443.5 127.7L455.0 131.1L466.5 122.0L478.0 135.4L489.5 144.7L501.0 152.9L512.5 175.2L524.0 180.6L535.5 219.0L547.0 204.6L558.5 291.9L570.0 246.0L581.5 300.9L593.0 306.8L604.5 348.3L616.0 364.5L627.5 385.6L639.0 379.7L650.5 347.6L662.0 378.7L673.5 407.3L685.0 414.6L696.5 412.5L708.0 425.3L719.5 432.9L731.0 436.0L742.5 436.0L754.0 436.0L765.5 436.0L777.0 436.0L788.5 436.0" fill="none" stroke="#6C9BFF" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="305.5" cy="178.1" r="9" fill="#EAF0F8" stroke="#0D1320" stroke-width="3"/>
+<circle cx="432.0" cy="167.2" r="9" fill="#EAF0F8" stroke="#0D1320" stroke-width="3"/>
+<circle cx="570.0" cy="254.0" r="9" fill="#FF7A7A" stroke="#0D1320" stroke-width="3"/>
+<rect x="848" y="60" width="304" height="440" rx="14" fill="#151E30" stroke="#2A3752" stroke-width="2"/>
+<path d="M872 97L902 97" fill="none" stroke="#FFB547" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="918" y="104" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="21" font-weight="700" fill="#EAF0F8" text-anchor="start">Fair value</text>
+<text x="872" y="134" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="400" fill="#9AA8BF" text-anchor="start">of the side the model favours</text>
+<path d="M872 176L902 176" fill="none" stroke="#6C9BFF" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="918" y="183" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="21" font-weight="700" fill="#EAF0F8" text-anchor="start">Ask for that side</text>
+<text x="872" y="213" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="400" fill="#9AA8BF" text-anchor="start">late, but not yet sure</text>
+<circle cx="887.0" cy="255.0" r="8" fill="#EAF0F8"/>
+<text x="918" y="262" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="21" font-weight="700" fill="#EAF0F8" text-anchor="start">Buy, then add once</text>
+<text x="872" y="292" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="400" fill="#9AA8BF" text-anchor="start">80% for the first order,</text>
+<text x="872" y="319" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="400" fill="#9AA8BF" text-anchor="start">85% for the second</text>
+<circle cx="887.0" cy="361.0" r="8" fill="#FF7A7A"/>
+<text x="918" y="368" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="21" font-weight="700" fill="#EAF0F8" text-anchor="start">Sell everything</text>
+<text x="872" y="398" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="400" fill="#9AA8BF" text-anchor="start">after two seconds in a row</text>
+<text x="872" y="425" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="400" fill="#9AA8BF" text-anchor="start">below the stop</text>
+<text x="110" y="530" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="18" font-weight="400" fill="#9AA8BF" text-anchor="start">Illustrative path, not market data</text>
+</svg>

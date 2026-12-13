@@ -1,19 +1,19 @@
+//! Lenient field parsing for everything outside the order book hot path. Field names and units differ
+//! between channels and have changed over time, so each getter accepts every shape seen on the wire.
+
 use chrono::{DateTime, NaiveDateTime, Utc};
 use serde_json::Value;
 
+/// Number or numeric string.
 pub fn num(v: Option<&Value>) -> Option<f64> {
     match v? {
         Value::Number(n) => n.as_f64(),
-        Value::String(s) => {
-            let t = s.trim();
-            let f: f64 = t.parse().ok()?;
-            Some(f)
-        }
-        Value::Bool(b) => Some(*b as i64 as f64),
+        Value::String(s) => s.trim().parse().ok(),
         _ => None,
     }
 }
 
+/// ISO 8601 to Unix seconds. A missing zone means UTC.
 pub fn parse_iso_str(s: &str) -> Option<f64> {
     let s = s.trim();
     if s.is_empty() {
@@ -47,14 +47,17 @@ pub fn parse_iso(v: Option<&Value>) -> Option<f64> {
     }
 }
 
+/// Unix seconds to UTC time.
 pub fn utc(ts: f64) -> DateTime<Utc> {
     DateTime::from_timestamp_micros((ts * 1e6) as i64).unwrap_or_default()
 }
 
+/// Server timestamp of a message body as (ms, precision "ms" | "s").
 pub fn server_ts_ms(d: &Value) -> (Option<i64>, Option<&'static str>) {
     if !d.is_object() {
         return (None, None);
     }
+    // source_ts_ms is the index source time on the 5 Hz channel, aligned to a 200 ms grid.
     for k in [
         "ts_ms",
         "timestamp_ms",
@@ -100,6 +103,7 @@ pub fn server_ts_ms(d: &Value) -> (Option<i64>, Option<&'static str>) {
     (None, None)
 }
 
+/// Trade body to (yes price in dollars, contracts, taker side).
 pub fn parse_trade(d: &Value) -> (Option<f64>, Option<f64>, Option<String>) {
     let p = num(d.get("yes_price_dollars")).or_else(|| num(d.get("yes_price")).map(|c| c / 100.0));
     let q = num(d.get("count_fp")).or_else(|| num(d.get("count")));
@@ -118,10 +122,13 @@ fn truthy_str(v: Option<&Value>) -> Option<String> {
     }
 }
 
+/// Index body to (index id, value, server 60-second average).
 pub fn parse_index(d: &Value) -> (Option<String>, Option<f64>, Option<f64>) {
     let iid = ["index_id", "index", "id", "symbol", "ticker"]
         .iter()
         .find_map(|k| truthy_str(d.get(*k)));
+    // The 5 Hz channel carries value_usd. The 1 Hz channel has the value only inside `data`, a JSON string,
+    // and adds the two 60-second average objects.
     let val = ["value_usd", "value", "index_value", "price", "last", "v"]
         .iter()
         .find_map(|k| num(d.get(*k)))
@@ -204,6 +211,7 @@ mod tests {
             (i.as_deref(), v, a),
             (Some("BRTI"), Some(60100.5), Some(60001.0))
         );
+        // Shapes as sent by the exchange.
         let m5 = json!({"index_id": "BRTI", "value_usd": "82848.07000000", "source_ts_ms": 1792641600000i64,
             "received_at": 1792641600049i64, "data": "{\"type\":\"value\",\"time\":1792641600000,\"id\":\"BRTI\",\"value\":\"82848.07\"}"});
         assert_eq!(

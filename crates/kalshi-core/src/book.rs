@@ -1,3 +1,8 @@
+//! One market's book: yes bids and no bids. Kalshi publishes bids only; the yes ask is 1 minus the best no bid.
+//!
+//! Each side is a fixed array indexed by price (0..=10000, in 1e-4 dollars) plus an occupancy bitmap, so a
+//! delta is O(1) and the best levels come from scanning at most 157 words from the top.
+
 use crate::fixed::{Num, PX_SCALE, QTY_SCALE};
 use serde::Deserialize;
 use serde_json::Value;
@@ -37,6 +42,7 @@ impl Side {
         self.levels = 0;
     }
 
+    /// Set a level; `q <= 0` removes it.
     pub fn set(&mut self, px: usize, q: i64) {
         let (w, b) = (px / 64, px % 64);
         let had = self.occ[w] >> b & 1 == 1;
@@ -53,6 +59,7 @@ impl Side {
         }
     }
 
+    /// Apply a delta; a level that reaches zero or below is removed.
     #[inline]
     pub fn add(&mut self, px: usize, dq: i64) {
         let nq = self.qty[px] + dq;
@@ -71,6 +78,7 @@ impl Side {
         self.levels == 0
     }
 
+    /// (price index, quantity), highest price first.
     pub fn iter_desc(&self) -> impl Iterator<Item = (usize, i64)> + '_ {
         (0..WORDS).rev().flat_map(move |w| {
             let mut bits = self.occ[w];
@@ -110,9 +118,9 @@ pub struct Book {
     pub seq: Option<i64>,
     pub last_recv_ns: Option<i64>,
     pub last_srv_ms: Option<i64>,
-    pub last_clock: Option<i64>,
 }
 
+/// Body of an `orderbook_delta` frame, deserialized without copying.
 #[derive(Deserialize, Default)]
 pub struct DeltaMsg<'a> {
     #[serde(borrow, default)]
@@ -127,80 +135,12 @@ pub struct DeltaMsg<'a> {
     pub delta_fp: Option<Num<'a>>,
     #[serde(borrow, default)]
     pub delta: Option<Num<'a>>,
-    #[serde(default, deserialize_with = "de_clock")]
-    pub clock: Option<i64>,
-}
-
-#[derive(Deserialize, Default)]
-pub struct TopClock {
-    #[serde(default, deserialize_with = "de_clock")]
-    pub clock: Option<i64>,
-}
-
-pub fn de_clock<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<i64>, D::Error> {
-    struct V;
-    impl<'de> serde::de::Visitor<'de> for V {
-        type Value = Option<i64>;
-        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            f.write_str("clock")
-        }
-        fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
-            Ok(Some(v))
-        }
-        fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
-            Ok(i64::try_from(v).ok())
-        }
-        fn visit_f64<E>(self, v: f64) -> Result<Self::Value, E> {
-            Ok(v.is_finite().then_some(v.trunc() as i64))
-        }
-        fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-        fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-        fn visit_unit<E>(self) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-        fn visit_none<E>(self) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-        fn visit_some<D2: serde::Deserializer<'de>>(self, d: D2) -> Result<Self::Value, D2::Error> {
-            d.deserialize_any(self)
-        }
-        fn visit_seq<A: serde::de::SeqAccess<'de>>(
-            self,
-            mut a: A,
-        ) -> Result<Self::Value, A::Error> {
-            while a.next_element::<serde::de::IgnoredAny>()?.is_some() {}
-            Ok(None)
-        }
-        fn visit_map<A: serde::de::MapAccess<'de>>(
-            self,
-            mut a: A,
-        ) -> Result<Self::Value, A::Error> {
-            while a
-                .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
-                .is_some()
-            {}
-            Ok(None)
-        }
-    }
-    d.deserialize_any(V)
-}
-
-pub fn value_clock(v: Option<&Value>) -> Option<i64> {
-    match v? {
-        Value::Number(n) => n.as_i64().or_else(|| {
-            n.as_f64()
-                .filter(|f| f.is_finite())
-                .map(|f| f.trunc() as i64)
-        }),
-        _ => None,
-    }
+    #[serde(default)]
+    pub ts_ms: Option<i64>,
 }
 
 impl DeltaMsg<'_> {
+    /// (price index, quantity change). Falls back to the legacy `price` (cents) and `delta` fields.
     pub fn px_qty(&self) -> Option<(usize, i64)> {
         let px = match &self.price_dollars {
             Some(p) => p.fixed(4),
@@ -249,6 +189,8 @@ fn value_num(v: &Value) -> Option<Num<'_>> {
     }
 }
 
+/// Levels of one side of a snapshot. WebSocket uses `{side}_dollars_fp`, REST `{side}_dollars`, and legacy
+/// payloads `{side}` in cents.
 pub fn parse_levels(d: &Value, side: &str) -> Vec<(usize, i64)> {
     for (key, cents) in [
         (format!("{side}_dollars_fp"), false),
@@ -276,13 +218,7 @@ impl Book {
         }
     }
 
-    pub fn apply_snapshot(
-        &mut self,
-        d: &Value,
-        seq: Option<i64>,
-        recv_ns: Option<i64>,
-        clock: Option<i64>,
-    ) {
+    pub fn apply_snapshot(&mut self, d: &Value, seq: Option<i64>, recv_ns: Option<i64>) {
         self.yes.clear();
         self.no.clear();
         for (p, q) in parse_levels(d, "yes") {
@@ -298,17 +234,10 @@ impl Book {
         self.valid = true;
         self.seq = seq;
         self.last_recv_ns = recv_ns;
-        self.last_clock = clock;
     }
 
-    #[inline]
-    pub fn apply_delta(
-        &mut self,
-        d: &DeltaMsg,
-        seq: Option<i64>,
-        recv_ns: Option<i64>,
-        clock: Option<i64>,
-    ) -> bool {
+    /// Returns false, leaving the book as it was, when the book is invalid or the delta is malformed.
+    pub fn apply_delta(&mut self, d: &DeltaMsg, seq: Option<i64>, recv_ns: Option<i64>) -> bool {
         if !self.valid {
             return false;
         }
@@ -322,7 +251,6 @@ impl Book {
         }
         self.seq = seq;
         self.last_recv_ns = recv_ns;
-        self.last_clock = clock;
         true
     }
 
@@ -349,6 +277,25 @@ impl Book {
     }
 }
 
+impl Book {
+    /// The best `depth` levels of each side in the venue-neutral form.
+    pub fn top(&self, depth: usize) -> ::market::Book {
+        let side = |s: &Side| {
+            s.iter_desc()
+                .take(depth)
+                .map(|(p, q)| ::market::Level {
+                    px: px_f64(p),
+                    sz: qty_f64(q),
+                })
+                .collect()
+        };
+        ::market::Book {
+            up_bids: side(&self.yes),
+            down_bids: side(&self.no),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -370,7 +317,7 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_delta_l1_matches_python() {
+    fn snapshot_delta_l1() {
         let mut b = Book::new("T");
         b.apply_snapshot(
             &snap(
@@ -379,7 +326,6 @@ mod tests {
             ),
             Some(1),
             Some(1),
-            None,
         );
         let l = b.l1();
         assert_eq!(
@@ -388,22 +334,21 @@ mod tests {
         );
         assert_eq!(l.yes_ask_depth5, Some(500.0));
         let s = delta("no", 0.10, -200.0);
-        assert!(b.apply_delta(&serde_json::from_str(&s).unwrap(), Some(2), Some(2), None));
+        assert!(b.apply_delta(&serde_json::from_str(&s).unwrap(), Some(2), Some(2)));
         assert_eq!(
             (b.l1().yes_ask, b.l1().yes_ask_sz),
             (Some(0.91), Some(300.0))
         );
         let s = delta("yes", 0.89, 7.0);
-        b.apply_delta(&serde_json::from_str(&s).unwrap(), Some(3), Some(3), None);
+        b.apply_delta(&serde_json::from_str(&s).unwrap(), Some(3), Some(3));
         assert_eq!(b.l1().yes_bid, Some(0.89));
         assert_eq!(b.seq, Some(3));
+        let t = b.top(1);
+        assert_eq!((t.up_bids[0].px, t.down_bids[0].px), (0.89, 0.09));
+        assert_eq!((t.up_bids.len(), t.down_bids.len()), (1, 1));
+        // Legacy payload in cents.
         let mut b2 = Book::new("T");
-        b2.apply_snapshot(
-            &json!({"yes": [[88, 5]], "no": [[10, 2]]}),
-            None,
-            None,
-            None,
-        );
+        b2.apply_snapshot(&json!({"yes": [[88, 5]], "no": [[10, 2]]}), None, None);
         assert_eq!((b2.l1().yes_bid, b2.l1().yes_ask), (Some(0.88), Some(0.90)));
     }
 
@@ -414,53 +359,21 @@ mod tests {
             &json!({"yes_dollars": [["0.955", "3"]], "no_dollars": []}),
             None,
             None,
-            None,
         );
         assert_eq!(b.l1().yes_bid, Some(0.955));
         assert_eq!(b.l1().yes_ask, None);
         assert_eq!(b.l1().yes_ask_depth5, Some(0.0));
         let d: DeltaMsg = serde_json::from_str(r#"{"side":"no","price":3,"delta":12}"#).unwrap();
-        assert!(b.apply_delta(&d, None, None, None));
+        assert!(b.apply_delta(&d, None, None));
         assert_eq!(
             (b.l1().yes_ask, b.l1().yes_ask_sz),
             (Some(0.97), Some(12.0))
         );
         let bad: DeltaMsg =
             serde_json::from_str(r#"{"side":"maybe","price":3,"delta":12}"#).unwrap();
-        assert!(!b.apply_delta(&bad, None, None, None));
-        assert!(!Book::new("X").apply_delta(&d, None, None, None));
+        assert!(!b.apply_delta(&bad, None, None));
+        assert!(!Book::new("X").apply_delta(&d, None, None)); // no snapshot yet
         assert_eq!(Book::new("X").l1(), L1::default());
-    }
-
-    #[test]
-    fn delta_clock_lenient() {
-        let p = |c: &str| -> Option<i64> {
-            let s = format!(
-                r#"{{"side":"yes","price_dollars":"0.5000","delta_fp":"1.00","clock":{c}}}"#
-            );
-            let d: DeltaMsg = serde_json::from_str(&s).unwrap();
-            assert_eq!(d.px_qty(), Some((5000, 100)));
-            d.clock
-        };
-        assert_eq!(p("105"), Some(105));
-        assert_eq!(p("1.9"), Some(1));
-        assert_eq!(p("null"), None);
-        assert_eq!(p("true"), None);
-        assert_eq!(p(r#""7""#), None);
-        assert_eq!(p(r#"{"a":[1,2]}"#), None);
-        let d: DeltaMsg = serde_json::from_str(r#"{"side":"yes"}"#).unwrap();
-        assert_eq!(d.clock, None);
-        let t: TopClock = serde_json::from_str(
-            r#"{"type":"orderbook_delta","sid":1,"seq":2,"msg":{"clock":3},"clock":9}"#,
-        )
-        .unwrap();
-        assert_eq!(t.clock, Some(9));
-        let t: TopClock =
-            serde_json::from_str(r#"{"type":"orderbook_delta","msg":{"clock":3}}"#).unwrap();
-        assert_eq!(t.clock, None);
-        assert_eq!(value_clock(Some(&json!(12))), Some(12));
-        assert_eq!(value_clock(Some(&json!("12"))), None);
-        assert_eq!(value_clock(None), None);
     }
 
     #[test]

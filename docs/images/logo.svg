@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024"><title>polyquant</title><desc>A trading bot drawn in ASCII characters. Its eyes are two candlesticks and its mouth is a rising price.</desc><rect width="1024" height="1024" fill="#000000"/><g font-family="Menlo,Consolas,'DejaVu Sans Mono',monospace" font-size="23" font-weight="700"><g fill="#D2D2D2">
+<text x="477.2" y="50.7" textLength="69.5">.;;:.</text>
+<text x="463.3" y="74.7" textLength="97.3">:&amp;@&amp;Xx,</text>
+<text x="463.3" y="98.7" textLength="97.3">xXXx+==</text>
+<text x="463.3" y="122.7" textLength="97.3">,;;:::,</text>
+<text x="491.1" y="146.7" textLength="41.7">==;</text>
+<text x="491.1" y="170.7" textLength="41.7">xx=</text>
+<text x="491.1" y="194.7" textLength="41.7">xx=</text>
+<text x="227.0" y="218.7" textLength="569.9">,,,,,,,,,,,,,,,,,,,xx+,,,,,,,,,,,,,,,,,,,</text>
+<text x="171.4" y="242.7" textLength="681.1">,+X$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$XXX+;.</text>
+<text x="157.5" y="266.7" textLength="708.9">+$$&amp;&amp;&amp;&amp;$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$XXXx;</text>
+<text x="143.6" y="290.7" textLength="736.7">+$$&amp;@@@#&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;XXXxx+;</text>
+<text x="129.8" y="314.7" textLength="764.5">:XX$&amp;#@#$xx+++++++++++++++++++++++++++++++++xxXXxxx++=,</text>
+<text x="129.8" y="338.7" textLength="764.5">;xxXXXX=                                       ;++++==;</text>
+<text x="129.8" y="362.7" textLength="764.5">;xxxXX+                                         +++===;</text>
+<text x="129.8" y="386.7" textLength="764.5">;xxxXX=                                         x++===;</text>
+<text x="46.3" y="410.7" textLength="931.3">:x+++++xxxXX=                                         x++===++++++,</text>
+<text x="46.3" y="434.7" textLength="931.3">;$$$$$xxxxXX=                                         x++===x$$$$$:</text>
+<text x="46.3" y="458.7" textLength="931.3">=#&amp;&amp;&amp;&amp;XxxxXX=                                         x++===X&amp;&amp;&amp;&amp;$;</text>
+<text x="46.3" y="482.7" textLength="931.3">=&amp;$$$$XxxxXX=                                         x++===x$$$$$;</text>
+<text x="46.3" y="506.7" textLength="931.3">=xxxxx+xxxXX=                                         x++===+xxxxx;</text>
+<text x="46.3" y="530.7" textLength="931.3">=+====+xxxXX=                                         x++=========;</text>
+<text x="46.3" y="554.7" textLength="931.3">;;;;;;=xxxXX=                                         x++===;;;;;;:</text>
+<text x="46.3" y="578.7" textLength="931.3">,,,,,,;xxxXX=                                         x++===;,,,,,,</text>
+<text x="46.3" y="602.7" textLength="931.3">......;xxxXX=                                         x++===:.....,</text>
+<text x="129.8" y="626.7" textLength="764.5">;xxxXX=                                         x++===;</text>
+<text x="129.8" y="650.7" textLength="764.5">;xxxXX+                                         X++===;</text>
+<text x="129.8" y="674.7" textLength="764.5">;xxxxXx;                                       =x++===;</text>
+<text x="129.8" y="698.7" textLength="764.5">:++++++++=++++++++++++++++++++++++++++++++++++++===;==:</text>
+<text x="143.6" y="722.7" textLength="736.7">;=====;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;:::;;=</text>
+<text x="157.5" y="746.7" textLength="722.8">,:::::,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,::::.</text>
+<text x="171.4" y="770.7" textLength="681.1">............................................,,,,,</text>
+<text x="213.1" y="794.7" textLength="597.7">............,;;=====;;;;;;;:::,............</text>
+<text x="379.9" y="818.7" textLength="264.1">:xxxxXXxxx+++++===:</text>
+<text x="379.9" y="842.7" textLength="264.1">:xxxxXXxxx+++++===:</text>
+<text x="199.2" y="866.7" textLength="625.5">:+xXXXXXXXXXXXXXXX$$XXXXXXXXXXXXXXXXXXXXXX+;,</text>
+<text x="171.4" y="890.7" textLength="681.1">;X$$&amp;$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$XXXx+:</text>
+<text x="157.5" y="914.7" textLength="708.9">x$$&amp;#@@#&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;$XXXXxx;</text>
+<text x="143.6" y="938.7" textLength="736.7">+X$$#@@@@&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;$XXXxxx+;</text>
+<text x="129.8" y="962.7" textLength="764.5">,xXX$&amp;#@#&amp;$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$Xxxxxx++=,</text>
+<text x="129.8" y="986.7" textLength="764.5">:xxXXXXXXxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx+++++===:</text>
+<text x="129.8" y="1010.7" textLength="764.5">:xxxxXXXxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx+++++====:</text></g><g fill="#FFFFFF">
+<text x="671.9" y="338.7" textLength="13.9">|</text>
+<text x="630.1" y="362.7" textLength="97.3">@@@@@@@</text>
+<text x="338.2" y="386.7" textLength="389.2">|                    @@@@@@@</text>
+<text x="296.6" y="410.7" textLength="430.9">@@@@@@@                 @@@@@@@</text>
+<text x="296.6" y="434.7" textLength="430.9">@@   @@                 @@@@@@@</text>
+<text x="296.6" y="458.7" textLength="430.9">@@   @@                 @@@@@@@</text>
+<text x="296.6" y="482.7" textLength="430.9">@@   @@                 @@@@@@@</text>
+<text x="296.6" y="506.7" textLength="389.2">@@@@@@@                    |</text>
+<text x="338.2" y="530.7" textLength="13.9">|</text>
+<text x="338.2" y="554.7" textLength="13.9">|</text>
+<text x="616.2" y="578.7" textLength="55.6">___/</text>
+<text x="407.8" y="602.7" textLength="208.5">__            /</text>
+<text x="393.8" y="626.7" textLength="194.6">/  \    /\___/</text>
+<text x="352.1" y="650.7" textLength="152.9">__/    \__/</text></g></g></svg>

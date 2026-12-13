@@ -1,31 +1,29 @@
+//! Kalshi order execution.
+//!
+//! [`KalshiGateway`] implements [`market::Gateway`]. The life of an order:
+//!
+//! 1. [`submit`](market::Gateway::submit) commits the order to the ledger, then sends one immediate-or-cancel
+//!    request. The request is never repeated.
+//! 2. A clear answer ends it. One second later the order is read back for the exact fee.
+//! 3. A timeout, a 5xx or an answer we cannot read leaves it `UNKNOWN`. [`tick`](market::Gateway::tick) then
+//!    looks it up by its client order id until the exchange shows it. "Not found" is not taken as proof that
+//!    it was never accepted: after a minute trading halts and an operator decides
+//!    ([`journal::Ledger::resolve_order`]).
+//! 4. Once the market has a result the profit is booked.
+//!
+//! The set of orders to chase is read from the ledger on every tick, so a restart, an interrupted `submit`
+//! and an operator's decision all go through the same code.
+
 pub mod api;
+mod chase;
 pub mod clock;
-pub mod exec;
+mod gateway;
 pub mod limiter;
 pub mod parse;
+pub mod reject;
 pub mod req;
+mod settle;
 
-pub use api::{Api, CallError};
-pub use clock::{Clock, ManualClock, SystemClock};
-pub use exec::{
-    classify_reject, fill_mismatches, payouts_by_market, reject_error_code, RejectKind,
-    CERTAIN_FUNDS_CODES, FILL_PENDING_HALT, META_ERR_STREAK, META_FILL_MISMATCH,
-};
-pub use exec::{
-    exchange_cash_flow, CashFlow, Counters, ExecConfig, ExecError, ExecHooks, Executor,
-    ManualResolution, NoHooks, OperatorDesk, RecoverReport, RejectClass, Settled, SubmitOutcome,
-    SubmitTiming, TickReport,
-};
-pub use exec::{
-    fill_mismatch_meta_unreadable, rebuild_fill_mismatches, settle_checks, settle_conflicts,
-    settle_unverified, settle_verified_at, void_refunds_by_market, SettleCheck,
-    SETTLE_CHECK_EVENTS, SETTLE_CONFLICT_HALT,
-};
-pub use exec::{latch_offline_edit, OFFLINE_EDIT_HALT};
-pub use exec::{
-    settle_unverified_overdue, settle_verify_tried, OFFLINE_UNVERIFIED, SETTLE_UNVERIFIED_HALT,
-    SETTLE_VERIFY_MAX_S,
-};
-pub use exec::{void_refunds, FillCorrection, ManualSettle, Resettled, OPERATOR_FILL_EVENTS};
-pub use parse::{Ack, Balance, ExOrderStatus, OrderView};
-pub use req::{client_order_id, order_body, Action, InvalidReq, OrderReq, Side};
+pub use clock::{Clock, SystemClock};
+pub use gateway::{ExecConfig, KalshiGateway};
+pub use req::client_order_id;

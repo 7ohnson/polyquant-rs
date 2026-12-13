@@ -1,0 +1,6 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Signing vectors made with the public key keccak('polyquant test key')"
+paths = ['''^crates/poly-core/tests/vectors\.json$''']

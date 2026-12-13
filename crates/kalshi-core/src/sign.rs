@@ -1,3 +1,6 @@
+//! Request signing. The message is `timestamp_ms + method + path` without the query string, signed with
+//! Ed25519 or RSA-PSS-SHA256 (32-byte salt) and sent base64-encoded in three `KALSHI-ACCESS-*` headers.
+
 use anyhow::{anyhow, Result};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
@@ -12,15 +15,10 @@ pub const H_KEY: &str = "KALSHI-ACCESS-KEY";
 pub const H_TS: &str = "KALSHI-ACCESS-TIMESTAMP";
 pub const H_SIG: &str = "KALSHI-ACCESS-SIGNATURE";
 
+/// Deliberately has no `Debug`: key material must not be able to reach a log line.
 pub enum Signer {
     Ed25519(Box<ed25519_dalek::SigningKey>),
     RsaPss(Box<rsa::pss::BlindedSigningKey<Sha256>>),
-}
-
-impl std::fmt::Debug for Signer {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.kind())
-    }
 }
 
 pub fn message(ts_ms: &str, method: &str, path: &str) -> String {
@@ -36,13 +34,17 @@ pub fn now_ms() -> u128 {
 }
 
 impl Signer {
+    /// PEM private key: PKCS#8 Ed25519, PKCS#8 RSA or PKCS#1 RSA. The PKCS#8 header does not name the
+    /// algorithm, so each parser is tried in turn.
     pub fn from_pem(pem: &str) -> Result<Self> {
         if let Ok(k) = ed25519_dalek::SigningKey::from_pkcs8_pem(pem) {
             return Ok(Signer::Ed25519(Box::new(k)));
         }
         let rsa_key = rsa::RsaPrivateKey::from_pkcs8_pem(pem)
             .or_else(|_| rsa::RsaPrivateKey::from_pkcs1_pem(pem))
-            .map_err(|_| anyhow!("私钥无法解析(需要 PEM:PKCS#8 Ed25519,或 PKCS#1/PKCS#8 RSA)"))?;
+            .map_err(|_| {
+                anyhow!("cannot parse private key (need PEM: PKCS#8 Ed25519, or PKCS#1/PKCS#8 RSA)")
+            })?;
         Ok(Signer::RsaPss(Box::new(rsa::pss::BlindedSigningKey::<
             Sha256,
         >::new(rsa_key))))
@@ -50,8 +52,8 @@ impl Signer {
 
     pub fn kind(&self) -> &'static str {
         match self {
-            Signer::Ed25519(_) => "Ed25519PrivateKey",
-            Signer::RsaPss(_) => "RSAPrivateKey",
+            Signer::Ed25519(_) => "Ed25519",
+            Signer::RsaPss(_) => "RSA",
         }
     }
 
@@ -66,6 +68,7 @@ impl Signer {
         B64.encode(self.sign_raw(message(ts_ms, method, path).as_bytes()))
     }
 
+    /// Verify with the matching public key. Used by tests and the fake server.
     pub fn verify(&self, ts_ms: &str, method: &str, path: &str, sig_b64: &str) -> bool {
         let Ok(sig) = B64.decode(sig_b64) else {
             return false;
@@ -89,6 +92,7 @@ impl Signer {
         }
     }
 
+    /// The three auth headers, stamped with the current time.
     pub fn auth_headers(
         &self,
         key_id: &str,

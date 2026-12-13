@@ -1,3 +1,5 @@
+//! Log throttling: one line per key and interval; the next one says how many were suppressed.
+
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use tracing::Level;
@@ -17,6 +19,7 @@ impl Throttle {
         }
     }
 
+    /// Returns whether the line was written.
     pub fn log(&mut self, key: &str, level: Level, msg: impl FnOnce() -> String) -> bool {
         let now = Instant::now();
         let ok = self
@@ -29,7 +32,7 @@ impl Throttle {
         }
         let n = self.suppressed.remove(key).unwrap_or(0);
         let tail = if n > 0 {
-            format!(" (另有 {n} 条同类已抑制)")
+            format!(" ({n} similar suppressed)")
         } else {
             String::new()
         };
